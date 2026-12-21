@@ -241,6 +241,48 @@
         return { ...given, ...webAssembly, webAssembly };
     }
 
+    // The runtime imports BlazorBoot.lib.module.js once it has read the boot config, and downloads nothing
+    // until it has, so fetching the module then would be a round trip of its own before the downloads start.
+    // Preloaded as the app starts, it is in by then. Its URL is fingerprinted, so it is read off the import map
+    // the SDK writes into the page (OverrideHtmlAssetPlaceholders), with the hash the map lists for it. With no
+    // import map naming the module, nothing is preloaded, and the runtime fetches it as before. Either way it
+    // is fetched once: a preload that fails leaves the runtime's import failing, as its own fetch would.
+    function preloadLibraryModule() {
+        const resolve = specifier => {
+            try {
+                return new URL(specifier, document.baseURI).href;
+            } catch {
+                return null;
+            }
+        };
+        const unfingerprinted = resolve('_content/BlazorBoot/BlazorBoot.lib.module.js');
+        for (const script of document.querySelectorAll('script[type="importmap"]')) {
+            let map;
+            try {
+                map = JSON.parse(script.textContent);
+            } catch {
+                continue;
+            }
+
+            const mapped = Object.entries(map?.imports ?? {}).find(([key]) => resolve(key) === unfingerprinted)?.[1];
+            const url = typeof mapped === 'string' ? resolve(mapped) : null;
+            if (!url) {
+                continue;
+            }
+
+            const link = document.createElement('link');
+            link.rel = 'modulepreload';
+            link.href = url;
+            const integrity = Object.entries(map.integrity ?? {}).find(([key]) => resolve(key) === url)?.[1];
+            if (typeof integrity === 'string') {
+                link.integrity = integrity;
+            }
+
+            document.head.append(link);
+            return;
+        }
+    }
+
     function loadingScreen(loading) {
         if (loading === null) {
             return null;
@@ -392,6 +434,7 @@
             return outcome;
         }
 
+        preloadLibraryModule();
         try {
             Promise.resolve(Blazor.start(blazorOptions(options, delays, track))).then(() => finish(true), fail);
         } catch (error) {

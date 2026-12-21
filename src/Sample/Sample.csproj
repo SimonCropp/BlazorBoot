@@ -9,6 +9,10 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <BlazorEnableTimeZoneSupport>false</BlazorEnableTimeZoneSupport>
     <IsPackable>false</IsPackable>
+    <!-- Fills each page's <link rel="preload" id="webassembly" /> and import map, and the fingerprint in its
+         blazor.webassembly#[.{fingerprint}].js, as the blazorwasm template does: the browser then fetches
+         dotnet.js alongside blazor.webassembly.js, rather than once Blazor.start asks for it. -->
+    <OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>
   </PropertyGroup>
 
   <ItemGroup>

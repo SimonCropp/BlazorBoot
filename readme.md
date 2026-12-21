@@ -36,12 +36,14 @@ Add `?slow` to either to spread every download over two seconds (`?slow=500` for
 
 ## Usage
 
-In `wwwroot/index.html`: the stylesheet, the loading screen inside the app's root element (the app replaces it once it renders), and three scripts in place of Blazor's own start:
+In `wwwroot/index.html`: the stylesheet, the loading screen inside the app's root element (the app replaces it once it renders), and three scripts in place of Blazor's own start. The preload link and the import map are the `blazorwasm` template's own (see [Preloading](#preloading)):
 
 ```html
 <head>
     ...
+    <link rel="preload" id="webassembly" />
     <link rel="stylesheet" href="_content/BlazorBoot/boot.css" />
+    <script type="importmap"></script>
 </head>
 
 <body>
@@ -55,7 +57,7 @@ In `wwwroot/index.html`: the stylesheet, the loading screen inside the app's roo
         </div>
     </div>
 
-    <script src="_framework/blazor.webassembly.js" autostart="false"></script>
+    <script src="_framework/blazor.webassembly#[.{fingerprint}].js" autostart="false"></script>
     <script src="blazor-boot-version.js"></script>
     <script src="_content/BlazorBoot/boot.js"></script>
     <script>
@@ -67,6 +69,26 @@ In `wwwroot/index.html`: the stylesheet, the loading screen inside the app's roo
 `autostart="false"` matters: BlazorBoot calls `Blazor.start` itself.
 
 A page other than `index.html` works the same way, with its own paths (an `.aspx` page serving the app out of a SharePoint library, say). The loading screen is optional: without one on the page nothing is shown, and `onFailure` still hears of a failure. So is each part of it: leave out `blazor-boot-progress`, say, for no percentage.
+
+
+### Preloading
+
+The SDK fills in the preload link, the import map and the `#[.{fingerprint}]` when the project sets `OverrideHtmlAssetPlaceholders`, as the `blazorwasm` template's does:
+
+```xml
+<PropertyGroup>
+  <OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>
+</PropertyGroup>
+```
+
+Each takes a round trip off the start, before the framework begins to download:
+
+ * The preload link has the browser fetch `dotnet.js` alongside the page's scripts. Without it, `dotnet.js` is fetched only once `Blazor.start` asks for it.
+ * `boot.js` preloads `BlazorBoot.lib.module.js`, which the runtime imports once it has read `dotnet.js`, and waits for before it downloads anything (see [The percentage](#the-percentage)). The module's URL is fingerprinted, so `boot.js` reads it from the import map. Without an import map, the runtime fetches the module only once `dotnet.js` is in.
+
+Without them the app starts the same way, two round trips later. The SDK fills in only the `.html` pages in `wwwroot`, and with `OverrideHtmlAssetPlaceholders` set it publishes the framework's scripts under fingerprinted names. So an app started from a page the SDK does not fill in, such as an `.aspx` page, leaves the property unset, and keeps `_framework/blazor.webassembly.js`.
+
+Do not preload the framework's `.wasm` files as well. BlazorBoot downloads them itself, to retry them and count their bytes, and a preload of a runtime kept in [Cache Storage](#the-runtime-cache) would download it from the network on every visit.
 
 
 ### Options

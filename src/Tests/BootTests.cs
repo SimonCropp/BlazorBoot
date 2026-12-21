@@ -99,6 +99,58 @@ public class BootTests(string framework)
         await Assert.That(caches).IsEqualTo(0);
     }
 
+    // The first two files the runtime imports are preloaded, so neither waits on the file that leads to it.
+    // dotnet.js is fetched while blazor.webassembly.js, which imports it, is held back: from the
+    // <link rel="preload"> the SDK fills in (OverrideHtmlAssetPlaceholders). BlazorBoot.lib.module.js is
+    // fetched while dotnet.js, which imports it, is held back: from the <link rel="modulepreload"> boot.js adds,
+    // from the page's import map. Each is still fetched once, as the runtime's import takes what was preloaded.
+    [Test]
+    [Arguments("", blazorScript, dotnetScript)]
+    [Arguments("", dotnetScript, libraryModule)]
+    [Arguments("cached/", blazorScript, dotnetScript)]
+    [Arguments("cached/", dotnetScript, libraryModule)]
+    public async Task PreloadsWhatTheRuntimeImportsFirst(string path, string held, string preloaded)
+    {
+        var page = await browser!.NewPageAsync();
+        var requests = 0;
+        var requested = new TaskCompletionSource();
+        page.Request += (_, request) =>
+        {
+            if (Regex.IsMatch(request.Url, preloaded))
+            {
+                Interlocked.Increment(ref requests);
+                requested.TrySetResult();
+            }
+        };
+        var whileHeld = false;
+        await page.RouteAsync(
+            new Regex(held),
+            async _ =>
+            {
+                try
+                {
+                    await requested.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    whileHeld = true;
+                }
+                catch (TimeoutException)
+                {
+                    // Never preloaded: let it go, for the runtime to import it once this is in.
+                }
+
+                await _.ContinueAsync();
+            });
+
+        await page.GotoAsync(Root + path);
+
+        await AssertStartedAsync(page);
+        await Assert.That(whileHeld).IsTrue();
+        await Assert.That(requests).IsEqualTo(1);
+    }
+
+    const string blazorScript = @"/_framework/blazor\.webassembly(\.[a-z0-9]+)?\.js$";
+    const string dotnetScript = @"/_framework/dotnet\.[a-z0-9]+\.js$";
+    const string libraryModule = @"/_content/BlazorBoot/BlazorBoot\.[a-z0-9]+\.lib\.module\.js$";
+
     // Every .wasm file's first three downloads fail as a network error. The runtime's own retries (two,
     // within about 100ms) would be spent by then, so the app starts only because each file was tried a
     // fourth time, after the package's pauses.

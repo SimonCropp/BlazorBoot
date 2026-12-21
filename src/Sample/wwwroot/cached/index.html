@@ -7,7 +7,9 @@
     <title>BlazorBoot sample, with Cache Storage</title>
     <!-- The app's root, not this folder's, so the framework and the scripts resolve as on the first page. -->
     <base href="/" />
+    <link rel="preload" id="webassembly" />
     <link rel="stylesheet" href="_content/BlazorBoot/boot.css" />
+    <script type="importmap"></script>
 </head>
 
 <body>
@@ -21,7 +23,7 @@
         </div>
     </div>
 
-    <script src="_framework/blazor.webassembly.js" autostart="false"></script>
+    <script src="_framework/blazor.webassembly#[.{fingerprint}].js" autostart="false"></script>
     <script src="blazor-boot-version.js"></script>
     <script src="_content/BlazorBoot/boot.js"></script>
     <script src="sample.js" data-runtime-cache="blazor-boot-sample"></script>
