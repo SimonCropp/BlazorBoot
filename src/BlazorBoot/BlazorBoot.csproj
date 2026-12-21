@@ -1,8 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk.Razor">
 
   <!--
-    A static-asset package: wwwroot/boot.js and wwwroot/boot.css, served to an app under
-    _content/BlazorBoot/, and build/BlazorBoot.targets, which writes the app's blazor-boot-version.js.
+    A static-asset package: wwwroot/boot.js, wwwroot/boot.css and wwwroot/BlazorBoot.lib.module.js,
+    served to an app under _content/BlazorBoot/, and build/BlazorBoot.targets, which writes the app's
+    blazor-boot-version.js and puts each framework file's size in its boot config.
     The assembly is empty; a Razor class library is simply how static web assets reach a package.
   -->
   <PropertyGroup>

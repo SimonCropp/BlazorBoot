@@ -4,6 +4,7 @@ Starts a Blazor WebAssembly app reliably, the same way in every app:
    swapping files mid-deploy does not stop the start.
  * Says why the app could not start, on its loading screen, including a browser with WebAssembly turned off.
  * Shows which build is loading (`v1.2.3+abc1234`) before .NET is running.
+ * Optionally shows the percentage downloaded, by bytes rather than by files.
  * Optionally keeps a large (AOT) runtime in Cache Storage.
 
 ```html
@@ -13,6 +14,7 @@ Starts a Blazor WebAssembly app reliably, the same way in every app:
     <div class="blazor-boot">
         <div class="blazor-boot-spinner"></div>
         <p class="blazor-boot-message">Loading MyApp...</p>
+        <p class="blazor-boot-progress"></p>
         <p class="blazor-boot-version"></p>
         <p class="blazor-boot-error" hidden></p>
     </div>

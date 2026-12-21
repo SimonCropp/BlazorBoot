@@ -16,11 +16,18 @@
     <ProjectReference Include="..\Sample\Sample.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 
-  <!-- The tests serve the published sample. Published afresh each build, so the folder holds one build's
-       runtime, which the runtime-cache test counts on. -->
+  <!-- The tests serve the published sample, one folder per target framework (sample-publish\net10.0\), and
+       run against each. Published afresh each build, so a folder holds one build's runtime, which the
+       runtime-cache test counts on. -->
+  <ItemGroup>
+    <SampleFramework Include="net11.0;net10.0" />
+  </ItemGroup>
+
   <Target Name="PublishSampleForTests" AfterTargets="Build">
     <RemoveDir Directories="$(SamplePublishDir)" />
-    <MSBuild Projects="..\Sample\Sample.csproj" Targets="Publish" Properties="Configuration=$(Configuration);PublishDir=$(SamplePublishDir)" />
+    <MSBuild Projects="..\Sample\Sample.csproj"
+             Targets="Publish"
+             Properties="Configuration=$(Configuration);TargetFramework=%(SampleFramework.Identity);PublishDir=$(SamplePublishDir)%(SampleFramework.Identity)\" />
   </Target>
 
 </Project>

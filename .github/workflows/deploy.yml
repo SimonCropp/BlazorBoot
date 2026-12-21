@@ -49,12 +49,13 @@ jobs:
 
       # Compiled ahead of time here, so the runtime is about 14MB rather than 1MB: the size runtimeCache is
       # for, and slow enough to download that the loading screen can be seen. Only here, as it takes minutes
-      # and needs the WebAssembly build tools, and the tests publish the sample on every build.
+      # and needs the WebAssembly build tools, and the tests publish the sample on every build. The sample
+      # also targets .NET 10, for the tests; the site is its .NET 11 build.
       - name: Install WebAssembly build tools
         run: dotnet workload install wasm-tools
 
       - name: Publish
-        run: dotnet publish src/Sample --configuration Release --output publish -p:RunAOTCompilation=true
+        run: dotnet publish src/Sample --configuration Release --framework net11.0 --output publish -p:RunAOTCompilation=true
 
       # Jekyll skips folders whose names start with an underscore, which _framework and _content both do.
       - name: Add .nojekyll file

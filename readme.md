@@ -7,6 +7,7 @@ Starts a Blazor WebAssembly app reliably, the same way in every app. Where the `
  * **Retries a framework download that fails.** A dropped connection, or a host swapping files mid-deploy (GitHub Pages does), otherwise stops the whole start until the reader reloads. The .NET runtime retries a download itself, but only twice within about 100ms; BlazorBoot tries again after 250ms, 1s and 3s.
  * **Says why the app could not start**, on its loading screen. A failure is otherwise only in the browser's console, which a phone does not show, and the spinner spins on. That includes a browser with WebAssembly turned off (Lockdown Mode on an iPhone or iPad), and `blazor.webassembly.js` itself not loading.
  * **Shows which build is loading** (`v1.2.3+abc1234`) before .NET is running, so a page the browser kept from an earlier deploy is plain to see.
+ * **Shows the percentage downloaded**, by bytes, optionally. Blazor's own percentage counts files, so a 14MB runtime compiled ahead of time counts the same as a 5KB assembly, and the count sits at about 97% for most of the wait.
  * **Keeps a large runtime in Cache Storage**, optionally. A runtime compiled ahead of time is tens of MB, more than Chromium's HTTP cache keeps in one entry, so it is otherwise downloaded on every visit.
 
 It is for standalone Blazor WebAssembly apps (`blazor.webassembly.js`). Blazor Hybrid downloads nothing, so has nothing for it to do.
@@ -30,7 +31,7 @@ dotnet add package BlazorBoot
  * https://simoncropp.github.io/BlazorBoot/ leaves the runtime to the browser's HTTP cache.
  * https://simoncropp.github.io/BlazorBoot/cached/ keeps it in Cache Storage (`runtimeCache`): reload, and DevTools shows no request for `dotnet.native.*.wasm`.
 
-Add `?slow` to either to hold every download back two seconds (`?slow=500` for half a second), so the loading screen can be watched on a fast connection, or from `dotnet run`.
+Add `?slow` to either to spread every download over two seconds (`?slow=500` for half a second), so the loading screen and its percentage can be watched on a fast connection, or locally (`dotnet run --project src/Sample --framework net11.0`; the sample also targets .NET 10, for the tests).
 
 
 ## Usage
@@ -48,6 +49,7 @@ In `wwwroot/index.html`: the stylesheet, the loading screen inside the app's roo
         <div class="blazor-boot">
             <div class="blazor-boot-spinner"></div>
             <p class="blazor-boot-message">Loading MyApp...</p>
+            <p class="blazor-boot-progress"></p>
             <p class="blazor-boot-version"></p>
             <p class="blazor-boot-error" hidden></p>
         </div>
@@ -64,7 +66,7 @@ In `wwwroot/index.html`: the stylesheet, the loading screen inside the app's roo
 
 `autostart="false"` matters: BlazorBoot calls `Blazor.start` itself.
 
-A page other than `index.html` works the same way, with its own paths (an `.aspx` page serving the app out of a SharePoint library, say). The loading screen is optional: without one on the page nothing is shown, and `onFailure` still hears of a failure.
+A page other than `index.html` works the same way, with its own paths (an `.aspx` page serving the app out of a SharePoint library, say). The loading screen is optional: without one on the page nothing is shown, and `onFailure` still hears of a failure. So is each part of it: leave out `blazor-boot-progress`, say, for no percentage.
 
 
 ### Options
@@ -103,13 +105,30 @@ The package's build target writes `blazor-boot-version.js` into the app's `wwwro
 | `BlazorBootWriteVersion` | `false` writes no script. |
 
 
+### The percentage
+
+A `blazor-boot-progress` on the loading screen shows the share of the framework's bytes downloaded so far (`42%`). `boot.js` also sets `--blazor-boot-progress` on the loading screen to the same, for a bar of the app's own: `width: var(--blazor-boot-progress, 0%)`.
+
+The total comes from the build. A browser has none of its own until the last response is in, and a compressing host's `Content-Length` is the compressed size, where the bytes a page reads are unpacked. So the package's build target writes each file's size into the app's boot config, which the SDK puts in `dotnet.js` and fingerprints and compresses after. `BlazorBoot.lib.module.js`, which the runtime imports once it has read the config, before it downloads anything, hands the sizes to `boot.js`. The targets and items the build target reads are the SDK's own, in .NET 10 and 11, not a documented API: should a later SDK change them, no sizes are written, and no percentage is shown.
+
+Counting bytes as they arrive means checking each file's integrity hash in `boot.js`, not the browser. The browser hands over a response it checks against a hash only once the whole file is in, so there is nothing to count until then. `boot.js` downloads without the hash, reads a copy as it arrives, hashes it with WebCrypto, and hands the response to the runtime only once the hash matches, as the browser would. A file that does not match is retried, then refused. Each file is held in memory twice while it downloads (the copy read, and the response waiting), where the browser's own check holds it once. WebCrypto is offered only on HTTPS and localhost, so over plain HTTP the browser checks the hash, and each file is counted once it is in.
+
+Without a `blazor-boot-progress`, none of this happens, and the browser checks the hashes. Only the files BlazorBoot downloads are counted, so `retryDelays: []` shows no percentage, and a file an app's own `loadBootResource` returns is left out of it. The percentage reaches 100% once the last file is in, which can be a moment before the app starts: a runtime compiled ahead of time still has to be compiled by the browser.
+
+Blazor imports `BlazorBoot.lib.module.js` too, as a library initializer, which is how the SDK has to be given it. Like `dotnet.js`, it is imported rather than downloaded through `loadBootResource`, so it is not retried: should it fail to load, the app does not start, and the loading screen says so.
+
+| MSBuild property | |
+| --- | --- |
+| `BlazorBootWriteSizes` | `false` writes no sizes, so no percentage is shown. |
+
+
 ### Theming
 
 `boot.css`'s colours are custom properties, each with a fallback, so an app themes the loading screen (dark mode included) by setting them:
 
 ```css
 :root {
-    --blazor-boot-accent: #2b579a; /* the spinner and the message */
+    --blazor-boot-accent: #2b579a; /* the spinner, the message and the percentage */
     --blazor-boot-track: #dee2e6;  /* the spinner's track */
     --blazor-boot-muted: #6c757d;  /* the version */
     --blazor-boot-text: inherit;   /* the error */
@@ -182,7 +201,7 @@ flowchart TD
     ok -->|"no, with none left"| giveUp
 ```
 
-With `retryDelays: []`, a file other than a cached runtime is left to the runtime's own download.
+With `retryDelays: []`, a file other than a cached runtime is left to the runtime's own download. With a percentage to show, "Download it" checks the file's integrity hash in `boot.js` (see [The percentage](#the-percentage)); a file that does not match counts as not downloaded.
 
 
 ## Building and testing
@@ -192,7 +211,7 @@ dotnet build src --configuration Release
 src/Tests/bin/Release/net11.0/Tests
 ```
 
-The tests publish `src/Sample`, serve it, and drive it in Chromium through Playwright, failing downloads as the network would.
+The tests publish `src/Sample` for .NET 10 and .NET 11, serve each, and drive both in Chromium through Playwright, failing downloads as the network would. Their `blazor.webassembly.js` differ: .NET 10's reads `Blazor.start`'s options only at the top level, .NET 11's from under `webAssembly` when there is one, so BlazorBoot hands them over at both.
 
 
 ## Icon

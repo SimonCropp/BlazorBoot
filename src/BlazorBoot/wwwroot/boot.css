@@ -5,6 +5,7 @@
         <div class="blazor-boot">
             <div class="blazor-boot-spinner"></div>
             <p class="blazor-boot-message">Loading…</p>
+            <p class="blazor-boot-progress"></p>
             <p class="blazor-boot-version"></p>
             <p class="blazor-boot-error" hidden></p>
         </div>
@@ -12,10 +13,13 @@
     Its colours are custom properties, each with a fallback, so an app themes it (dark mode included) by
     setting them rather than overriding these rules:
 
-        --blazor-boot-accent   the spinner and the message
+        --blazor-boot-accent   the spinner, the message and the percentage
         --blazor-boot-track    the spinner's track
         --blazor-boot-muted    the version
         --blazor-boot-text     the error
+
+    boot.js also sets --blazor-boot-progress on .blazor-boot to the percentage downloaded (42%), for a bar
+    of an app's own: width: var(--blazor-boot-progress, 0%).
 */
 
 .blazor-boot {
@@ -50,6 +54,16 @@
 
 .blazor-boot-message {
     margin-bottom: 0;
+}
+
+.blazor-boot-progress {
+    margin: 0.25rem 0 0;
+    font-variant-numeric: tabular-nums;
+}
+
+.blazor-boot-progress:empty,
+.blazor-boot-failed .blazor-boot-progress {
+    display: none;
 }
 
 .blazor-boot-version {

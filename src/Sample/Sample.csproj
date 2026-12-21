@@ -1,9 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
 
-  <!-- The smallest app BlazorBoot starts, and what the tests drive (published by Tests.csproj). The GitHub
-       Pages deploy compiles it ahead of time (deploy.yml), for a runtime of the size runtimeCache is for. -->
+  <!-- The smallest app BlazorBoot starts, and what the tests drive (published by Tests.csproj), for each
+       .NET the package supports: their blazor.webassembly.js differ (.NET 10's reads Blazor.start's options
+       only at the top level). The GitHub Pages deploy publishes the .NET 11 build, compiled ahead of time
+       (deploy.yml), for a runtime of the size runtimeCache is for. -->
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
     <InvariantGlobalization>true</InvariantGlobalization>
     <BlazorEnableTimeZoneSupport>false</BlazorEnableTimeZoneSupport>
     <IsPackable>false</IsPackable>

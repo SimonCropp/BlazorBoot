@@ -33,4 +33,86 @@
     </ItemGroup>
   </Target>
 
+  <!--
+    The loading screen's percentage needs the size of every file the runtime downloads before the downloads
+    start, and only the build knows them: a browser has no total until the last response is in, and a
+    compressing host's Content-Length is the compressed size, where the bytes read are unpacked. So the size
+    of each file goes into the boot config, as its blazorBoot extension, keyed by the name the runtime gives
+    loadBootResource (dotnet.native.y8zzxuvadh.wasm). The boot config is written into dotnet.js, which the
+    SDK fingerprints and compresses after, so nothing is left stale.
+
+    BlazorBoot.lib.module.js hands the sizes to boot.js. Listed as a WasmModuleAfterConfigLoaded, it is
+    imported by the runtime once the boot config is read, before anything downloads, and given the config.
+
+    A build and a publish each write their own boot config, from different files (a publish's are trimmed,
+    and maybe compiled ahead of time), so each writes its own sizes. The targets hooked and the items read
+    are the SDK's own, in .NET 10 and 11, not a documented API: should a later SDK change them, no sizes are
+    written, and the loading screen shows no percentage. BlazorBootWriteSizes=false writes none.
+  -->
+  <PropertyGroup>
+    <_BlazorBootFingerprint>#\[\.\{fingerprint\}\][!?]?</_BlazorBootFingerprint>
+  </PropertyGroup>
+
+  <Target Name="_BlazorBootWriteBuildSizes"
+          BeforeTargets="_WriteBuildWasmBootJsonFile;_GenerateBuildWasmBootJson"
+          Condition="'$(BlazorBootWriteSizes)' != 'false' And '$(WasmBuildingForNestedPublish)' != 'true'">
+    <PropertyGroup>
+      <_BlazorBootBuildSizes>$(IntermediateOutputPath)blazor-boot-sizes.json</_BlazorBootBuildSizes>
+    </PropertyGroup>
+    <ItemGroup>
+      <_BlazorBootBuildFile Include="@(WasmStaticWebAsset)" Condition="'%(Extension)' != '.js' And '%(FileLength)' != ''" />
+      <_BlazorBootBuildFile>
+        <BootName>$([System.IO.Path]::GetFileName($([System.Text.RegularExpressions.Regex]::Replace('%(RelativePath)', '$(_BlazorBootFingerprint)', '.%(Fingerprint)'))))</BootName>
+      </_BlazorBootBuildFile>
+      <_BlazorBootBuildSize Include="@(_BlazorBootBuildFile->'%(BootName)')" />
+      <_BlazorBootBuildModule Include="@(StaticWebAsset)" Condition="'%(AssetTraitValue)' == 'JSLibraryModule' And '%(AssetKind)' != 'Publish' And '%(Filename)%(Extension)' == 'BlazorBoot.lib.module.js'" />
+    </ItemGroup>
+    <RemoveDuplicates Inputs="@(_BlazorBootBuildSize)">
+      <Output TaskParameter="Filtered" ItemName="_BlazorBootBuildSizeUnique" />
+    </RemoveDuplicates>
+    <WriteLinesToFile File="$(_BlazorBootBuildSizes)"
+                      Lines="{;@(_BlazorBootBuildSizeUnique->'&quot;%(Identity)&quot;: %(FileLength)', ',');}"
+                      Overwrite="true"
+                      WriteOnlyWhenDifferent="true"
+                      Condition="'@(_BlazorBootBuildSizeUnique)' != ''" />
+    <ItemGroup Condition="'@(_BlazorBootBuildSizeUnique)' != ''">
+      <WasmBootConfigExtension Include="$(_BlazorBootBuildSizes)" Key="blazorBoot" />
+      <WasmModuleAfterConfigLoaded Include="@(_BlazorBootBuildModule)" Exclude="@(WasmModuleAfterConfigLoaded)" />
+      <FileWrites Include="$(_BlazorBootBuildSizes)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="_BlazorBootWritePublishSizes"
+          BeforeTargets="GeneratePublishWasmBootJson"
+          Condition="'$(BlazorBootWriteSizes)' != 'false' And '$(WasmBuildingForNestedPublish)' != 'true'">
+    <PropertyGroup>
+      <_BlazorBootPublishSizes>$(IntermediateOutputPath)blazor-boot-sizes.publish.json</_BlazorBootPublishSizes>
+    </PropertyGroup>
+    <!-- The files the SDK's GeneratePublishWasmBootJson lists, as it picks them. -->
+    <ItemGroup>
+      <_BlazorBootPublishFile Include="@(StaticWebAsset)" Condition="'%(AssetKind)' != 'Build' And ('%(AssetTraitName)' == 'WasmResource' Or '%(AssetTraitName)' == 'Culture') And '%(AssetTraitValue)' != 'manifest' And '%(AssetTraitValue)' != 'boot' And '%(Extension)' != '.js' And '%(FileLength)' != ''" />
+      <_BlazorBootPublishFile>
+        <BootName>$([System.IO.Path]::GetFileName($([System.Text.RegularExpressions.Regex]::Replace('%(RelativePath)', '$(_BlazorBootFingerprint)', '.%(Fingerprint)'))))</BootName>
+      </_BlazorBootPublishFile>
+      <_BlazorBootPublishSize Include="@(_BlazorBootPublishFile->'%(BootName)')" />
+      <_BlazorBootPublishModule Include="@(StaticWebAsset)" Condition="'%(AssetTraitValue)' == 'JSLibraryModule' And '%(AssetKind)' != 'Build' And '%(Filename)%(Extension)' == 'BlazorBoot.lib.module.js'" />
+    </ItemGroup>
+    <RemoveDuplicates Inputs="@(_BlazorBootPublishSize)">
+      <Output TaskParameter="Filtered" ItemName="_BlazorBootPublishSizeUnique" />
+    </RemoveDuplicates>
+    <WriteLinesToFile File="$(_BlazorBootPublishSizes)"
+                      Lines="{;@(_BlazorBootPublishSizeUnique->'&quot;%(Identity)&quot;: %(FileLength)', ',');}"
+                      Overwrite="true"
+                      WriteOnlyWhenDifferent="true"
+                      Condition="'@(_BlazorBootPublishSizeUnique)' != ''" />
+    <!-- In place of the build's sizes, which the publish's items still hold. -->
+    <ItemGroup Condition="'@(_BlazorBootPublishSizeUnique)' != ''">
+      <WasmBootConfigExtension Remove="$(IntermediateOutputPath)blazor-boot-sizes.json" />
+      <WasmBootConfigExtension Include="$(_BlazorBootPublishSizes)" Key="blazorBoot" />
+      <WasmModuleAfterConfigLoaded Remove="@(WasmModuleAfterConfigLoaded)" Condition="'%(Filename)%(Extension)' == 'BlazorBoot.lib.module.js'" />
+      <WasmModuleAfterConfigLoaded Include="@(_BlazorBootPublishModule)" />
+      <FileWrites Include="$(_BlazorBootPublishSizes)" />
+    </ItemGroup>
+  </Target>
+
 </Project>

@@ -10,7 +10,8 @@
 //     version       Shown on the loading screen. Default window.blazorBootVersion, which the package's build
 //                   target writes into blazor-boot-version.js.
 //     loading       The loading screen: an element or a selector. Default '.blazor-boot'. With none on the
-//                   page nothing is shown, and onFailure still hears of a failure.
+//                   page nothing is shown, and onFailure still hears of a failure. A .blazor-boot-progress
+//                   in it shows the percentage downloaded.
 //     retryDelays   The pauses, in milliseconds, before a failed download is tried again. Default
 //                   [250, 1000, 3000]; [] leaves downloads to the runtime.
 //     runtimeCache  The name of a Cache Storage cache to keep the runtime (dotnet.native.*.wasm) in.
@@ -23,20 +24,108 @@
 (() => {
     const defaultDelays = [250, 1000, 3000];
     const sha256 = /^sha256-[A-Za-z0-9+/]{43}=$/;
+    const hashes = /^(sha256|sha384|sha512)-([A-Za-z0-9+/]+={0,2})$/;
+    const algorithms = { sha256: 'SHA-256', sha384: 'SHA-384', sha512: 'SHA-512' };
+
+    // The size of each file the runtime downloads, by name, which the package's build target writes into the
+    // boot config, and BlazorBoot.lib.module.js hands over once the runtime has read it.
+    let sizes;
 
     const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
     const describe = reason => String(reason?.message ?? reason ?? 'Unknown error');
 
+    // The hash to check a download against here: a single sha256, sha384 or sha512 one, and only with
+    // WebCrypto to hash with, which a browser offers on HTTPS and localhost alone.
+    function hashOf(integrity) {
+        const match = hashes.exec(integrity ?? '');
+        if (!match || !globalThis.crypto?.subtle) {
+            return null;
+        }
+
+        return { algorithm: algorithms[match[1]], expected: match[2] };
+    }
+
+    // Reads a response as it arrives, telling the file how many bytes are in so far, and returns the bytes
+    // when asked to keep them (in one buffer of the file's size, as it is to be hashed whole).
+    async function read(response, file, keep) {
+        const reader = response.body.getReader();
+        let bytes = keep ? new Uint8Array(file.size) : null;
+        let length = 0;
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) {
+                break;
+            }
+
+            if (keep) {
+                if (length + value.byteLength > bytes.length) {
+                    const larger = new Uint8Array(Math.max(bytes.length * 2, length + value.byteLength));
+                    larger.set(bytes.subarray(0, length));
+                    bytes = larger;
+                }
+
+                bytes.set(value, length);
+            }
+
+            length += value.byteLength;
+            file.loaded(length);
+        }
+
+        return bytes?.subarray(0, length);
+    }
+
+    // One attempt at a download. A file the loading screen counts is read as it arrives, which a download the
+    // browser checks against its integrity hash does not allow: the browser hands that response over only
+    // once the whole file is in and checked. So the hash is checked here instead, on a copy read as it
+    // arrives, and the response is handed over only once it matches, as the browser would. It is the response
+    // fetched, not one made from the bytes, so it keeps its URL, which Chromium keys its cache of compiled
+    // WebAssembly on. A hash this cannot check is left to the browser, and the file counted once it is in.
+    async function fetched(url, integrity, cache, file) {
+        if (!file) {
+            return fetch(url, { cache, integrity: integrity || undefined });
+        }
+
+        const hash = hashOf(integrity);
+        if (integrity && !hash) {
+            const checked = await fetch(url, { cache, integrity });
+            if (checked.ok) {
+                file.loaded(Infinity);
+            }
+
+            return checked;
+        }
+
+        const response = await fetch(url, { cache });
+        if (!response.ok || !response.body) {
+            return response;
+        }
+
+        const reading = read(response.clone(), file, hash !== null);
+        if (!hash) {
+            // Nothing to check: handed over as it streams in, and counted alongside.
+            reading.catch(() => {});
+            return response;
+        }
+
+        const digest = new Uint8Array(await crypto.subtle.digest(hash.algorithm, await reading));
+        if (btoa(String.fromCharCode(...digest)) !== hash.expected) {
+            throw new Error(`${url} does not match its integrity hash, ${integrity}.`);
+        }
+
+        return response;
+    }
+
     // A download that fails, as a network error or an error status, is tried again after each delay in turn.
     // The runtime retries a failed download itself, but twice within about 100ms, and a dropped connection or
     // a host swapping files mid-deploy (GitHub Pages) outlasts that. The last attempt's response or error is
     // the runtime's to report.
-    async function download(url, integrity, delays, cache) {
+    async function download(url, integrity, delays, cache, file) {
         for (let attempt = 0; ; attempt++) {
             const last = attempt >= delays.length;
             try {
-                const response = await fetch(url, { cache, integrity: integrity || undefined });
+                file?.loaded(0);
+                const response = await fetched(url, integrity, cache, file);
                 if (response.ok || last) {
                     return response;
                 }
@@ -54,7 +143,7 @@
     // it would be downloaded again on every visit. Cache Storage keeps it instead, under its fingerprinted
     // URL, which changes with its content, and only once it downloaded whole and passed its integrity check
     // (so only with a sha256 integrity to check it against).
-    async function runtime(uri, integrity, delays, store) {
+    async function runtime(uri, integrity, delays, store, file) {
         const url = new URL(uri, document.baseURI).href;
         let cache;
         if (sha256.test(integrity)) {
@@ -62,6 +151,7 @@
                 cache = await caches.open(store);
                 const kept = await cache.match(url);
                 if (kept) {
+                    file?.loaded(Infinity);
                     return kept;
                 }
             } catch {
@@ -70,7 +160,7 @@
             }
         }
 
-        const response = await download(url, integrity, delays, 'reload');
+        const response = await download(url, integrity, delays, 'reload', file);
         if (cache && response.ok && !response.redirected) {
             // Kept in the background, so the runtime compiles as it streams in. Earlier builds' runtimes go.
             cache
@@ -84,9 +174,9 @@
     }
 
     // Blazor takes one loadBootResource, so retrying, the runtime cache and an app's own loader share it.
-    // blazor.webassembly.js reads its options from webAssembly when there is one (as blazor.web.js does),
-    // so they are always handed over there.
-    function blazorOptions(options, delays) {
+    // The options are handed over twice: at the top level, where .NET 10's blazor.webassembly.js reads them,
+    // and under webAssembly, which .NET 11's reads in their place when there is one (as blazor.web.js does).
+    function blazorOptions(options, delays, track) {
         const given = options.startOptions ?? {};
         const webAssembly = { ...(given.webAssembly ?? given) };
         const own = webAssembly.loadBootResource;
@@ -102,21 +192,17 @@
             }
 
             if (type === 'dotnetwasm' && options.runtimeCache) {
-                return runtime(defaultUri, integrity, delays, options.runtimeCache);
+                return runtime(defaultUri, integrity, delays, options.runtimeCache, track?.(name));
             }
 
             if (delays.length === 0) {
                 return null;
             }
 
-            return download(defaultUri, integrity, delays, 'no-cache');
+            return download(defaultUri, integrity, delays, 'no-cache', track?.(name));
         };
 
-        if (given.webAssembly) {
-            return { ...given, webAssembly };
-        }
-
-        return { webAssembly };
+        return { ...given, ...webAssembly, webAssembly };
     }
 
     function loadingScreen(loading) {
@@ -131,10 +217,65 @@
         return loading;
     }
 
+    // The loading screen's percentage: the bytes in so far, out of the bytes of every file being downloaded,
+    // shown in its .blazor-boot-progress and set as its --blazor-boot-progress, for a bar of the app's own.
+    // The total comes from the build, as a browser has none until the last response is in. Only the files
+    // BlazorBoot downloads are counted: one an app's own loadBootResource fetches, or one the build gave no
+    // size for, is left out of both. Returns what starts counting a file, given its name.
+    function progress(screen) {
+        const element = screen?.querySelector('.blazor-boot-progress');
+        if (!element) {
+            return null;
+        }
+
+        const files = new Map();
+        let total = 0;
+        let shown;
+        const update = () => {
+            let loaded = 0;
+            for (const bytes of files.values()) {
+                loaded += bytes;
+            }
+
+            const percent = Math.floor(loaded * 100 / total);
+            if (percent === shown || !screen.isConnected) {
+                return;
+            }
+
+            shown = percent;
+            element.textContent = `${percent}%`;
+            screen.style.setProperty('--blazor-boot-progress', `${percent}%`);
+        };
+
+        return name => {
+            const size = sizes?.[name];
+            if (!(size > 0)) {
+                return undefined;
+            }
+
+            if (!files.has(name)) {
+                files.set(name, 0);
+                total += size;
+            }
+
+            update();
+            return {
+                size,
+                // The bytes in so far: 0 as an attempt starts, Infinity once the file is in whole.
+                loaded: bytes => {
+                    files.set(name, Math.min(bytes, size));
+                    update();
+                }
+            };
+        };
+    }
+
     function start(options = {}) {
         const name = options.name ?? 'The app';
         const delays = options.retryDelays ?? defaultDelays;
         const screen = loadingScreen(options.loading);
+        // With retryDelays [], the runtime does the downloads, and BlazorBoot has none to count.
+        const track = delays.length === 0 ? null : progress(screen);
 
         const version = screen?.querySelector('.blazor-boot-version');
         if (version) {
@@ -216,7 +357,7 @@
         }
 
         try {
-            Promise.resolve(Blazor.start(blazorOptions(options, delays))).then(() => finish(true), fail);
+            Promise.resolve(Blazor.start(blazorOptions(options, delays, track))).then(() => finish(true), fail);
         } catch (error) {
             fail(error);
         }
@@ -224,5 +365,11 @@
         return outcome;
     }
 
-    globalThis.BlazorBoot = { start };
+    // configLoaded is BlazorBoot.lib.module.js's, not the app's: the runtime's boot config, once it is read.
+    globalThis.BlazorBoot = {
+        start,
+        configLoaded: config => {
+            sizes = config?.extensions?.blazorBoot;
+        }
+    };
 })();

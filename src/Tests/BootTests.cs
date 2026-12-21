@@ -1,35 +1,31 @@
-// Drives the published sample in Chromium, failing downloads through Playwright as the network would.
-// Each test boots a WebAssembly runtime, which is CPU-heavy, so they run one at a time.
+// Drives the published sample in Chromium, failing downloads through Playwright as the network would, once
+// for each .NET the package supports: Tests.csproj publishes the sample for each, and their
+// blazor.webassembly.js differ. Each test boots a WebAssembly runtime, which is CPU-heavy, so they run one at
+// a time.
+
 [NotInParallel]
-public class BootTests
+[Arguments("net11.0")]
+[Arguments("net10.0")]
+public class BootTests(string framework)
 {
-    static WebApplication? app;
-    static string root = "";
+    static List<WebApplication> apps = [];
+    static Dictionary<string, string> roots = [];
     static IPlaywright? playwright;
     static IBrowser? browser;
+
+    // Where the sample published for this run's framework is served.
+    string Root => roots[framework];
 
     [Before(Class)]
     public static async Task Start()
     {
-        var wwwroot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "sample-publish", "wwwroot"));
-        var builder = WebApplication.CreateSlimBuilder();
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
-        builder.Logging.ClearProviders();
-        app = builder.Build();
-        var files = new PhysicalFileProvider(wwwroot);
-        app.UseDefaultFiles(
-            new DefaultFilesOptions
-            {
-                FileProvider = files
-            });
-        app.UseStaticFiles(
-            new StaticFileOptions
-            {
-                FileProvider = files,
-                ServeUnknownFileTypes = true
-            });
-        await app.StartAsync();
-        root = app.Urls.First() + "/";
+        var published = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "sample-publish"));
+        foreach (var directory in Directory.GetDirectories(published))
+        {
+            var app = await Serve(Path.Combine(directory, "wwwroot"));
+            apps.Add(app);
+            roots[Path.GetFileName(directory)] = app.Urls.First() + "/";
+        }
 
         var exitCode = Program.Main(["install", "chromium"]);
         if (exitCode != 0)
@@ -51,10 +47,32 @@ public class BootTests
 
         playwright?.Dispose();
 
-        if (app != null)
+        foreach (var app in apps)
         {
             await app.DisposeAsync();
         }
+    }
+
+    static async Task<WebApplication> Serve(string wwwroot)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        var app = builder.Build();
+        var files = new PhysicalFileProvider(wwwroot);
+        app.UseDefaultFiles(
+            new DefaultFilesOptions
+            {
+                FileProvider = files
+            });
+        app.UseStaticFiles(
+            new StaticFileOptions
+            {
+                FileProvider = files,
+                ServeUnknownFileTypes = true
+            });
+        await app.StartAsync();
+        return app;
     }
 
     // With nothing wrong, each framework file is downloaded once, and the loading screen was given the
@@ -66,7 +84,7 @@ public class BootTests
         var page = await browser!.NewPageAsync();
         var requests = Count(page);
 
-        await page.GotoAsync(root);
+        await page.GotoAsync(Root);
 
         await AssertStartedAsync(page);
         await Assert.That(requests.Count).IsGreaterThan(0);
@@ -99,7 +117,7 @@ public class BootTests
                 await _.ContinueAsync();
             });
 
-        await page.GotoAsync(root);
+        await page.GotoAsync(Root);
 
         await AssertStartedAsync(page);
         await Assert.That(requests.Count).IsGreaterThan(0);
@@ -127,7 +145,7 @@ public class BootTests
                 await _.ContinueAsync();
             });
 
-        await page.GotoAsync(root + "?noRetry");
+        await page.GotoAsync(Root + "?noRetry");
 
         await AssertFailedAsync(page);
         await Assert.That(requests.Values.Max()).IsLessThanOrEqualTo(3);
@@ -157,7 +175,7 @@ public class BootTests
                 await _.ContinueAsync();
             });
 
-        await page.GotoAsync(root);
+        await page.GotoAsync(Root);
 
         await AssertStartedAsync(page);
         await Assert.That(requests.Values.All(_ => _ == 2)).IsTrue();
@@ -178,7 +196,7 @@ public class BootTests
                 return _.AbortAsync("failed");
             });
 
-        await page.GotoAsync(root);
+        await page.GotoAsync(Root);
 
         await AssertFailedAsync(page);
         await Assert.That(requests).IsEqualTo(4);
@@ -200,7 +218,7 @@ public class BootTests
         var page = await browser!.NewPageAsync();
         await page.AddInitScriptAsync("delete globalThis.WebAssembly;");
 
-        await page.GotoAsync(root);
+        await page.GotoAsync(Root);
 
         await AssertFailedAsync(page);
         var error = await page.TextContentAsync(".blazor-boot-error");
@@ -216,7 +234,7 @@ public class BootTests
             "**/_framework/blazor.webassembly*.js",
             _ => _.AbortAsync("failed"));
 
-        await page.GotoAsync(root);
+        await page.GotoAsync(Root);
 
         await AssertFailedAsync(page);
         var error = await page.TextContentAsync(".blazor-boot-error");
@@ -231,7 +249,7 @@ public class BootTests
         var page = await browser!.NewPageAsync();
         var requests = Count(page, "/_framework/dotnet.native.");
 
-        await page.GotoAsync(root + "cached/");
+        await page.GotoAsync(Root + "cached/");
         await AssertStartedAsync(page);
         await WaitForCachedRuntimeAsync(page);
 
@@ -249,11 +267,77 @@ public class BootTests
     {
         var page = await browser!.NewPageAsync();
 
-        await page.GotoAsync(root + "?own");
+        await page.GotoAsync(Root + "?own");
 
         await AssertStartedAsync(page);
         var calls = await page.EvaluateAsync<string[]>("window.ownCalls");
         await Assert.That(calls.Length).IsGreaterThan(0);
+    }
+
+    // The loading screen shows the share of the framework's bytes downloaded, rising to 100% as the last file
+    // comes in. ?slow spreads each download out, so the percentages between are seen too, not only files
+    // landing whole.
+    [Test]
+    public async Task ShowsThePercentageDownloaded()
+    {
+        var page = await browser!.NewPageAsync();
+        await page.AddInitScriptAsync(
+            """
+            window.progressSeen = [];
+            new MutationObserver(() => {
+                const text = document.querySelector('.blazor-boot-progress')?.textContent;
+                if (text && text !== window.progressSeen.at(-1)) {
+                    window.progressSeen.push(text);
+                }
+            }).observe(document, { childList: true, subtree: true, characterData: true });
+            """);
+
+        await page.GotoAsync(Root + "?slow=500");
+
+        await AssertStartedAsync(page);
+        var seen = await page.EvaluateAsync<string[]>("window.progressSeen");
+        var percents = seen.Select(_ => int.Parse(_.TrimEnd('%'))).ToList();
+        await Assert.That(percents.Count(_ => _ is > 0 and < 100)).IsGreaterThan(5);
+        await Assert.That(percents.SequenceEqual(percents.Order())).IsTrue();
+        await Assert.That(percents.Last()).IsEqualTo(100);
+    }
+
+    // A file that does not match its integrity hash is refused, whether boot.js checks the hash, to count the
+    // bytes for the percentage as they arrive, or the browser does, with no percentage on the page
+    // (?noProgress). Either way it is tried again, as a download that failed, and then given up on.
+    [Test]
+    [Arguments("")]
+    [Arguments("?noProgress")]
+    public async Task RefusesAFileThatDoesNotMatchItsHash(string query)
+    {
+        var page = await browser!.NewPageAsync();
+        var requests = 0;
+        await page.RouteAsync(
+            "**/_framework/System.Private.CoreLib.*.wasm",
+            async _ =>
+            {
+                Interlocked.Increment(ref requests);
+                var response = await _.FetchAsync();
+                var body = await response.BodyAsync();
+                body[^1] ^= 1;
+                await _.FulfillAsync(
+                    new()
+                    {
+                        Response = response,
+                        BodyBytes = body
+                    });
+            });
+
+        await page.GotoAsync(Root + query);
+
+        await AssertFailedAsync(page);
+        await Assert.That(requests).IsEqualTo(4);
+        var error = await page.TextContentAsync(".blazor-boot-error");
+        await Assert.That(error).Contains("System.Private.CoreLib");
+        if (query == "")
+        {
+            await Assert.That(error).Contains("does not match its integrity hash");
+        }
     }
 
     static ConcurrentDictionary<string, int> Count(IPage page, string fragment = "/_framework/")
