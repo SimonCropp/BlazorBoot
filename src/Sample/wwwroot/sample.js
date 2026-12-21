@@ -47,20 +47,56 @@
         document.querySelector('.blazor-boot-progress')?.remove();
     }
 
-    // ?runtimeSize=30000000 tells BlazorBoot the runtime is that many bytes, in place of the size the build
-    // wrote, as a runtime compiled ahead of time can be: large enough for runtimeCache to be on when not given.
-    if (query.has('runtimeSize')) {
+    // ?noWebCrypto hides WebCrypto, as a browser does away from HTTPS and localhost, which leaves checking each
+    // download's hash to the browser even with the percentage on the loading screen. .NET 11's runtime does
+    // not start without WebCrypto, so this is for .NET 10's.
+    if (query.has('noWebCrypto')) {
+        Object.defineProperty(Crypto.prototype, 'subtle', { get: () => undefined });
+    }
+
+    // Changes the boot config as BlazorBoot is handed it, which is before the runtime downloads anything.
+    const changeConfig = change => {
         const configLoaded = BlazorBoot.configLoaded;
         BlazorBoot.configLoaded = config => {
+            change(config);
+            configLoaded(config);
+        };
+    };
+
+    // ?runtimeSize=30000000 tells BlazorBoot the runtime is that many bytes, in place of the size the build
+    // wrote, as a runtime compiled ahead of time can be: large enough for runtimeCache to be on when not given.
+    // ?noRuntimeSize leaves the runtime's size out, as for a file the build gave no size for.
+    if (query.has('runtimeSize') || query.has('noRuntimeSize')) {
+        changeConfig(config => {
             const sizes = config?.extensions?.blazorBoot ?? {};
             for (const name of Object.keys(sizes)) {
-                if (name.startsWith('dotnet.native.')) {
+                if (!name.startsWith('dotnet.native.')) {
+                    continue;
+                }
+
+                if (query.has('noRuntimeSize')) {
+                    delete sizes[name];
+                } else {
                     sizes[name] = Number(query.get('runtimeSize'));
                 }
             }
+        });
+    }
 
-            configLoaded(config);
-        };
+    // ?noIntegrity takes the integrity hashes out of the boot config, so each download comes with none to be
+    // checked against.
+    if (query.has('noIntegrity')) {
+        changeConfig(config => {
+            for (const assets of Object.values(config.resources)) {
+                if (!Array.isArray(assets)) {
+                    continue;
+                }
+
+                for (const asset of assets) {
+                    delete asset.hash;
+                }
+            }
+        });
     }
 
     const options = {
@@ -79,13 +115,39 @@
         options.retryDelays = [];
     }
 
+    // ?own gives the sample a loadBootResource of its own, which notes what it is asked for and leaves it to the
+    // package; ?own=uri has it send each .wasm file to a URL of its own instead.
     if (query.has('own')) {
+        const elsewhere = query.get('own') === 'uri';
         options.startOptions = {
-            loadBootResource: (type, name) => {
+            loadBootResource: (type, name, defaultUri) => {
                 (window.ownCalls ??= []).push(name);
+                if (elsewhere && name.endsWith('.wasm')) {
+                    return `${defaultUri}?own`;
+                }
+
                 return null;
             }
         };
+    }
+
+    // ?loading=#app names the loading screen by a selector, ?loadingElement=#app hands over the element a
+    // selector finds, and ?noLoading has none.
+    if (query.has('loading')) {
+        options.loading = query.get('loading');
+    }
+
+    if (query.has('loadingElement')) {
+        options.loading = document.querySelector(query.get('loadingElement'));
+    }
+
+    if (query.has('noLoading')) {
+        options.loading = null;
+    }
+
+    // ?noName leaves the sample unnamed.
+    if (query.has('noName')) {
+        delete options.name;
     }
 
     BlazorBoot.start(options).then(started => window.bootStarted = started);
