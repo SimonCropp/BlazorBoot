@@ -50,9 +50,11 @@ jobs:
       # Compiled ahead of time here, so the runtime is about 14MB rather than 1MB: the size runtimeCache is
       # for, and slow enough to download that the loading screen can be seen. Only here, as it takes minutes
       # and needs the WebAssembly build tools, and the tests publish the sample on every build. The sample
-      # also targets .NET 10, for the tests; the site is its .NET 11 build.
+      # also targets .NET 10, for the tests; the site is its .NET 11 build. Restore covers every target
+      # framework, whatever --framework publishes, and RunAOTCompilation applies to all of them, so the .NET 10
+      # build tools (wasm-tools-net10) are needed too, though nothing is compiled with them.
       - name: Install WebAssembly build tools
-        run: dotnet workload install wasm-tools
+        run: dotnet workload install wasm-tools wasm-tools-net10
 
       - name: Publish
         run: dotnet publish src/Sample --configuration Release --framework net11.0 --output publish -p:RunAOTCompilation=true
