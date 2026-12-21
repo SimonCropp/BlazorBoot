@@ -22,32 +22,7 @@
     <script src="_framework/blazor.webassembly.js" autostart="false"></script>
     <script src="blazor-boot-version.js"></script>
     <script src="_content/BlazorBoot/boot.js"></script>
-    <script>
-        // The tests vary the options through the query string, and read the outcome off window.
-        const query = new URLSearchParams(location.search);
-        const options = {
-            name: 'Sample',
-            onFailure: reason => window.bootFailure = String(reason?.message ?? reason)
-        };
-        if (query.has('runtimeCache')) {
-            options.runtimeCache = query.get('runtimeCache');
-        }
-
-        if (query.has('noRetry')) {
-            options.retryDelays = [];
-        }
-
-        if (query.has('own')) {
-            options.startOptions = {
-                loadBootResource: (type, name) => {
-                    (window.ownCalls ??= []).push(name);
-                    return null;
-                }
-            };
-        }
-
-        BlazorBoot.start(options).then(started => window.bootStarted = started);
-    </script>
+    <script src="sample.js"></script>
 </body>
 
 </html>

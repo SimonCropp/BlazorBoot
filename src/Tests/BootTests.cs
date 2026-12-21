@@ -1,9 +1,3 @@
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.Extensions.FileProviders;
-using Microsoft.Extensions.Logging;
-using Microsoft.Playwright;
-
 // Drives the published sample in Chromium, failing downloads through Playwright as the network would.
 // Each test boots a WebAssembly runtime, which is CPU-heavy, so they run one at a time.
 [NotInParallel]
@@ -37,7 +31,7 @@ public class BootTests
         await app.StartAsync();
         root = app.Urls.First() + "/";
 
-        var exitCode = Microsoft.Playwright.Program.Main(["install", "chromium"]);
+        var exitCode = Program.Main(["install", "chromium"]);
         if (exitCode != 0)
         {
             throw new($"Playwright could not install Chromium: exit code {exitCode}");
@@ -65,6 +59,7 @@ public class BootTests
 
     // With nothing wrong, each framework file is downloaded once, and the loading screen was given the
     // version the build wrote. A retry that a normal start set off (an expected 404, say) would show here.
+    // Without runtimeCache, nothing goes in Cache Storage.
     [Test]
     public async Task Starts()
     {
@@ -78,6 +73,8 @@ public class BootTests
         await Assert.That(requests.Values.Max()).IsEqualTo(1);
         var version = await page.EvaluateAsync<string>("window.blazorBootVersion");
         await Assert.That(version).StartsWith("v");
+        var caches = await page.EvaluateAsync<int>("async () => (await caches.keys()).length");
+        await Assert.That(caches).IsEqualTo(0);
     }
 
     // Every .wasm file's first three downloads fail as a network error. The runtime's own retries (two,
@@ -175,10 +172,10 @@ public class BootTests
         var requests = 0;
         await page.RouteAsync(
             "**/_framework/System.Private.CoreLib.*.wasm",
-            async _ =>
+            _ =>
             {
                 Interlocked.Increment(ref requests);
-                await _.AbortAsync("failed");
+                return _.AbortAsync("failed");
             });
 
         await page.GotoAsync(root);
@@ -227,13 +224,14 @@ public class BootTests
     }
 
     // runtimeCache keeps the runtime in Cache Storage: the next visit takes it from there, not the network.
+    // The sample's cached/ page sets it.
     [Test]
     public async Task RuntimeCache_ServesTheNextVisit()
     {
         var page = await browser!.NewPageAsync();
         var requests = Count(page, "/_framework/dotnet.native.");
 
-        await page.GotoAsync(root + "?runtimeCache=boot-test");
+        await page.GotoAsync(root + "cached/");
         await AssertStartedAsync(page);
         await WaitForCachedRuntimeAsync(page);
 
@@ -307,7 +305,7 @@ public class BootTests
     {
         for (var attempt = 0; attempt < 100; attempt++)
         {
-            var kept = await page.EvaluateAsync<int>("async () => (await (await caches.open('boot-test')).keys()).length");
+            var kept = await page.EvaluateAsync<int>("async () => (await (await caches.open('blazor-boot-sample')).keys()).length");
             if (kept == 1)
             {
                 return;

@@ -1,1 +1,20 @@
+@inject NavigationManager Navigation
+
 <h1 id="started">Started</h1>
+
+@* Plain links rather than Blazor navigation (there is no Router to intercept them), so each loads its page
+   afresh and the start can be watched again. *@
+@if (Cached)
+{
+    <p>The runtime is kept in Cache Storage (<code>runtimeCache</code>): reload, and it is not downloaded again.</p>
+    <p><a href="./">Without Cache Storage</a></p>
+}
+else
+{
+    <p>The runtime is left to the browser's HTTP cache.</p>
+    <p><a href="cached/">With Cache Storage</a></p>
+}
+
+@code {
+    bool Cached => Navigation.ToBaseRelativePath(Navigation.Uri).StartsWith("cached/");
+}

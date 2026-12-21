@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BlazorBoot sample, with Cache Storage</title>
+    <!-- The app's root, not this folder's, so the framework and the scripts resolve as on the first page. -->
+    <base href="/" />
+    <link rel="stylesheet" href="_content/BlazorBoot/boot.css" />
+</head>
+
+<body>
+    <div id="app">
+        <div class="blazor-boot">
+            <div class="blazor-boot-spinner"></div>
+            <p class="blazor-boot-message">Loading Sample, with the runtime in Cache Storage...</p>
+            <p class="blazor-boot-version"></p>
+            <p class="blazor-boot-error" hidden></p>
+        </div>
+    </div>
+
+    <script src="_framework/blazor.webassembly.js" autostart="false"></script>
+    <script src="blazor-boot-version.js"></script>
+    <script src="_content/BlazorBoot/boot.js"></script>
+    <script src="sample.js" data-runtime-cache="blazor-boot-sample"></script>
+</body>
+
+</html>

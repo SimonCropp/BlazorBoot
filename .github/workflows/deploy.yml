@@ -1,0 +1,88 @@
+name: Deploy GH Pages
+
+# Publishes src/Sample to GitHub Pages, so the loading screen can be seen working in a real browser on a real
+# host: https://simoncropp.github.io/BlazorBoot/, and with the runtime kept in Cache Storage,
+# https://simoncropp.github.io/BlazorBoot/cached/. build.yml builds and tests every push; this only
+# publishes and deploys main.
+#
+# The repository's Pages source has to be "GitHub Actions" (Settings > Pages), which no workflow can set.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Deploys queue behind one another and are never cancelled: one stopped mid-upload leaves Pages serving a
+# half-replaced site until the next.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
+  DOTNET_NOLOGO: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('global.json', '**/Directory.Packages.props', '**/Directory.Build.props', '**/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Publish
+        run: dotnet publish src/Sample --configuration Release --output publish
+
+      # Jekyll skips folders whose names start with an underscore, which _framework and _content both do.
+      - name: Add .nojekyll file
+        run: touch publish/wwwroot/.nojekyll
+
+      # Pages serves a project site from /BlazorBoot/, not the root, and both pages (/ and /cached/) take
+      # their base from it. Their .br and .gz copies are left stale, which does not matter here: Pages
+      # serves none of them, and compresses responses itself.
+      - name: Rewrite base href for GitHub Pages
+        run: sed -i 's#<base href="/" />#<base href="/BlazorBoot/" />#' publish/wwwroot/index.html publish/wwwroot/cached/index.html
+
+      - name: Check the base href was rewritten
+        run: |
+          grep -q '<base href="/BlazorBoot/" />' publish/wwwroot/index.html
+          grep -q '<base href="/BlazorBoot/" />' publish/wwwroot/cached/index.html
+
+      - name: Copy index.html to 404.html for SPA routing
+        run: cp publish/wwwroot/index.html publish/wwwroot/404.html
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: publish/wwwroot
+
+  deploy:
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -28,6 +28,15 @@ dotnet add package BlazorBoot
 ```
 
 
+## Sample
+
+`src/Sample`, deployed to GitHub Pages from main:
+
+ * https://simoncropp.github.io/BlazorBoot/ leaves the runtime to the browser's HTTP cache.
+ * https://simoncropp.github.io/BlazorBoot/cached/ keeps it in Cache Storage (`runtimeCache`): reload, and
+   DevTools shows no request for `dotnet.native.*.wasm`.
+
+
 ## Usage
 
 In `wwwroot/index.html`: the stylesheet, the loading screen inside the app's root element (the app replaces
@@ -82,15 +91,6 @@ All optional.
 `start` returns a promise of `true` once the app has started, or `false` when it could not. It never rejects.
 
 
-### How a failure is noticed
-
-When a file cannot be downloaded, `Blazor.start` never settles. The failure arrives only as unhandled
-rejections, one per step that gave up, the last being Blazor's own "Failed to start platform. Reason: ...".
-So BlazorBoot takes an uncaught error while the app starts as the start failing, once the errors have stopped
-for 500ms, and the last of them is the reason shown and handed to `onFailure`. Once the app has started,
-errors are the app's own again, for Blazor's error UI.
-
-
 ### The runtime cache
 
 ```js
@@ -128,6 +128,79 @@ mode included) by setting them:
     --blazor-boot-text: inherit;   /* the error */
 }
 ```
+
+
+## How it works
+
+`BlazorBoot.start` checks what the app needs before calling `Blazor.start`, and watches the start for
+errors:
+
+```mermaid
+flowchart TD
+    start(["BlazorBoot.start(options)"])
+    version["Show the version on the loading screen"]
+    listen["Listen for uncaught errors and unhandled rejections"]
+    wasm{"WebAssembly turned on?"}
+    script{"blazor.webassembly.js loaded?"}
+    blazor["Blazor.start, with BlazorBoot's loadBootResource"]
+    quiet["Show the error, and wait for 500ms without another"]
+    started(["Started: stop listening, resolve true"])
+    failed(["Could not start: show the last error, call onFailure, resolve false"])
+
+    start --> version --> listen --> wasm
+    wasm -->|"no"| failed
+    wasm -->|"yes"| script
+    script -->|"no"| failed
+    script -->|"yes"| blazor
+    blazor -->|"resolves"| started
+    blazor -->|"rejects"| failed
+    blazor -->|"an error while starting"| quiet
+    quiet -->|"another error"| quiet
+    quiet -->|"Blazor.start resolves first"| started
+    quiet -->|"500ms pass"| failed
+```
+
+The wait is there because when a file cannot be downloaded, `Blazor.start` never settles. The failure arrives
+only as unhandled rejections, one per step that gave up, the last being Blazor's own "Failed to start
+platform. Reason: ...". So an uncaught error while the app starts is taken as the start failing once the
+errors have stopped, and the last of them, the most specific, is the reason shown and handed to `onFailure`.
+Once the app has started, errors are the app's own again, for Blazor's error UI.
+
+Blazor takes one `loadBootResource`, which the runtime asks for each file it needs. BlazorBoot's answers:
+
+```mermaid
+flowchart TD
+    ask(["The runtime asks for a file"])
+    own{"Does the app's own loadBootResource return one?"}
+    useOwn["Use it"]
+    module{"A JavaScript module, such as dotnet.js?"}
+    byUrl["Leave it to the runtime, which imports it by URL"]
+    isRuntime{"The runtime .wasm, with runtimeCache set?"}
+    kept{"Kept in Cache Storage?"}
+    fromCache["Hand over the kept copy"]
+    download["Download it"]
+    ok{"Downloaded?"}
+    handOver["Hand it over; a runtime with runtimeCache set is also kept, in the background"]
+    pause["Wait 250ms, then 1s, then 3s"]
+    giveUp["Hand over the last failure, and the runtime gives up"]
+
+    ask --> own
+    own -->|"yes"| useOwn
+    own -->|"no"| module
+    module -->|"yes"| byUrl
+    module -->|"no"| isRuntime
+    isRuntime -->|"yes"| kept
+    kept -->|"yes"| fromCache
+    kept -->|"no"| download
+    isRuntime -->|"no"| download
+    download --> ok
+    ok -->|"yes"| handOver
+    ok -->|"no, with a retry left"| pause
+    pause --> download
+    ok -->|"no, with none left"| giveUp
+```
+
+With `retryDelays: []`, a file other than a cached runtime is left to the runtime's own download.
 
 
 ## Building and testing
