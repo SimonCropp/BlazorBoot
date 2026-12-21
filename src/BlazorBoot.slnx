@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="BlazorBoot/BlazorBoot.csproj" />
+  <Project Path="Sample/Sample.csproj" />
+  <Project Path="Tests/Tests.csproj" />
+</Solution>

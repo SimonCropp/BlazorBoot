@@ -1,0 +1,36 @@
+<Project>
+
+  <!--
+    blazor-boot-version.js sets window.blazorBootVersion, the version boot.js shows on the loading screen
+    (v1.2.3+abc1234). The screen has to show it before .NET is running, so a page the browser kept from an
+    earlier deploy is plain to see. The script is written to obj and linked into wwwroot, which makes it a
+    static web asset like any other in every build and publish (compressed with the rest), and nothing
+    generated lands in the source tree. Rewriting index.html after publish instead would leave its .br/.gz
+    beside it stale.
+
+    BlazorBootVersion sets the text instead of v$(Version)+<commit>; BlazorBootWriteVersion=false writes
+    no script. Only a Blazor WebAssembly app writes one, so a library referencing the package does not.
+  -->
+  <Target Name="_BlazorBootWriteVersionScript"
+          BeforeTargets="ResolveProjectStaticWebAssets"
+          DependsOnTargets="InitializeSourceControlInformation"
+          Condition="'$(UsingMicrosoftNETSdkBlazorWebAssembly)' == 'true' And '$(BlazorBootWriteVersion)' != 'false'">
+    <PropertyGroup>
+      <_BlazorBootCommit>$(SourceRevisionId)</_BlazorBootCommit>
+      <_BlazorBootCommit Condition="$(SourceRevisionId.Length) &gt; 7">$(SourceRevisionId.Substring(0, 7))</_BlazorBootCommit>
+      <_BlazorBootVersionText>$(BlazorBootVersion)</_BlazorBootVersionText>
+      <_BlazorBootVersionText Condition="'$(_BlazorBootVersionText)' == '' And '$(_BlazorBootCommit)' != ''">v$(Version)+$(_BlazorBootCommit)</_BlazorBootVersionText>
+      <_BlazorBootVersionText Condition="'$(_BlazorBootVersionText)' == ''">v$(Version)</_BlazorBootVersionText>
+      <_BlazorBootVersionScript>$(IntermediateOutputPath)blazor-boot-version.js</_BlazorBootVersionScript>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_BlazorBootVersionScript)"
+                      Lines="window.blazorBootVersion = '$(_BlazorBootVersionText)'%3B"
+                      Overwrite="true"
+                      WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Content Include="$(_BlazorBootVersionScript)" Link="wwwroot\blazor-boot-version.js" />
+      <FileWrites Include="$(_BlazorBootVersionScript)" />
+    </ItemGroup>
+  </Target>
+
+</Project>

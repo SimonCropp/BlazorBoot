@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <SamplePublishDir>$(MSBuildThisFileDirectory)bin\$(Configuration)\sample-publish\</SamplePublishDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.Playwright" />
+    <PackageReference Include="ProjectDefaults" PrivateAssets="all" />
+    <PackageReference Include="TUnit" />
+    <!-- Restored and built before this project; published by the target below. -->
+    <ProjectReference Include="..\Sample\Sample.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <!-- The tests serve the published sample. Published afresh each build, so the folder holds one build's
+       runtime, which the runtime-cache test counts on. -->
+  <Target Name="PublishSampleForTests" AfterTargets="Build">
+    <RemoveDir Directories="$(SamplePublishDir)" />
+    <MSBuild Projects="..\Sample\Sample.csproj" Targets="Publish" Properties="Configuration=$(Configuration);PublishDir=$(SamplePublishDir)" />
+  </Target>
+
+</Project>

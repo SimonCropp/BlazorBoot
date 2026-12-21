@@ -1,0 +1,15 @@
+## Build output
+[Bb]in/
+[Oo]bj/
+artifacts/
+
+## Locally built nuget packages
+nugets/
+
+## Test output
+TestResults/
+
+## IDE
+.vs/
+.idea/
+*.user

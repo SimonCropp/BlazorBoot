@@ -1,0 +1,79 @@
+/*
+    The loading screen boot.js fills in, placed inside the app's root element so the app replaces it once
+    it renders:
+
+        <div class="blazor-boot">
+            <div class="blazor-boot-spinner"></div>
+            <p class="blazor-boot-message">Loading…</p>
+            <p class="blazor-boot-version"></p>
+            <p class="blazor-boot-error" hidden></p>
+        </div>
+
+    Its colours are custom properties, each with a fallback, so an app themes it (dark mode included) by
+    setting them rather than overriding these rules:
+
+        --blazor-boot-accent   the spinner and the message
+        --blazor-boot-track    the spinner's track
+        --blazor-boot-muted    the version
+        --blazor-boot-text     the error
+*/
+
+.blazor-boot {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    color: var(--blazor-boot-accent, #2b579a);
+}
+
+.blazor-boot-spinner {
+    width: 50px;
+    height: 50px;
+    border: 4px solid var(--blazor-boot-track, #dee2e6);
+    border-top-color: var(--blazor-boot-accent, #2b579a);
+    border-radius: 50%;
+    animation: blazor-boot-spin 1s linear infinite;
+}
+
+@keyframes blazor-boot-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .blazor-boot-spinner {
+        animation-duration: 3s;
+    }
+}
+
+.blazor-boot-message {
+    margin-bottom: 0;
+}
+
+.blazor-boot-version {
+    margin-top: 0.25rem;
+    color: var(--blazor-boot-muted, #6c757d);
+    font-size: 0.8rem;
+}
+
+.blazor-boot-version:empty {
+    display: none;
+}
+
+.blazor-boot-error {
+    max-width: min(40rem, calc(100vw - 2rem));
+    margin: 0;
+    color: var(--blazor-boot-text, inherit);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.85rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    text-align: center;
+    user-select: text;
+}
+
+.blazor-boot-failed .blazor-boot-spinner {
+    display: none;
+}

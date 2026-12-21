@@ -1,0 +1,29 @@
+Starts a Blazor WebAssembly app reliably, the same way in every app:
+
+ * Retries a framework download that fails, after 250ms, 1s and 3s, so a dropped connection or a host
+   swapping files mid-deploy does not stop the start.
+ * Says why the app could not start, on its loading screen, including a browser with WebAssembly turned off.
+ * Shows which build is loading (`v1.2.3+abc1234`) before .NET is running.
+ * Optionally keeps a large (AOT) runtime in Cache Storage.
+
+```html
+<link rel="stylesheet" href="_content/BlazorBoot/boot.css" />
+...
+<div id="app">
+    <div class="blazor-boot">
+        <div class="blazor-boot-spinner"></div>
+        <p class="blazor-boot-message">Loading MyApp...</p>
+        <p class="blazor-boot-version"></p>
+        <p class="blazor-boot-error" hidden></p>
+    </div>
+</div>
+
+<script src="_framework/blazor.webassembly.js" autostart="false"></script>
+<script src="blazor-boot-version.js"></script>
+<script src="_content/BlazorBoot/boot.js"></script>
+<script>
+    BlazorBoot.start({ name: 'MyApp' });
+</script>
+```
+
+See https://github.com/SimonCropp/BlazorBoot for the options.
