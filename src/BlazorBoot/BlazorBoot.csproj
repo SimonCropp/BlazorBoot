@@ -13,10 +13,8 @@
 
   <ItemGroup>
     <PackageReference Include="ProjectDefaults" PrivateAssets="all" />
-  </ItemGroup>
 
   <!-- Imported into an app that references the package (the file name is the package id). -->
-  <ItemGroup>
     <None Include="build\BlazorBoot.targets" Pack="true" PackagePath="build\BlazorBoot.targets" />
   </ItemGroup>
 
