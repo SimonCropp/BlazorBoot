@@ -642,7 +642,10 @@ public class BootTests(string framework)
     // .NET 11's runtime will not start without WebCrypto at all ("This engine doesn't support crypto.subtle"),
     // so boot.js's checking without it is for .NET 10's alone.
     void SkipWithoutWebCryptoOnNet11(string query) =>
-        Skip.When(framework == "net11.0" && query.Contains("noWebCrypto"), ".NET 11's runtime does not start without WebCrypto.");
+        Skip.When(
+            framework == "net11.0" &&
+            query.Contains("noWebCrypto"),
+            ".NET 11's runtime does not start without WebCrypto.");
 
     static ConcurrentDictionary<string, int> Count(IPage page, string fragment = "/_framework/")
     {
