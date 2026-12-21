@@ -23,10 +23,12 @@ dotnet add package BlazorBoot
 
 ## Sample
 
-`src/Sample`, deployed to GitHub Pages from main:
+`src/Sample`, deployed to GitHub Pages from main, compiled ahead of time (so its runtime is about 14MB):
 
  * https://simoncropp.github.io/BlazorBoot/ leaves the runtime to the browser's HTTP cache.
  * https://simoncropp.github.io/BlazorBoot/cached/ keeps it in Cache Storage (`runtimeCache`): reload, and DevTools shows no request for `dotnet.native.*.wasm`.
+
+Add `?slow` to either to hold every download back two seconds (`?slow=500` for half a second), so the loading screen can be watched on a fast connection, or from `dotnet run`.
 
 
 ## Usage

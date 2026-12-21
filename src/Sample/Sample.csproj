@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
 
-  <!-- The smallest app BlazorBoot starts, and what the tests drive (published by Tests.csproj). -->
+  <!-- The smallest app BlazorBoot starts, and what the tests drive (published by Tests.csproj). The GitHub
+       Pages deploy compiles it ahead of time (deploy.yml), for a runtime of the size runtimeCache is for. -->
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <InvariantGlobalization>true</InvariantGlobalization>

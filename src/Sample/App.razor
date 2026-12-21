@@ -7,14 +7,17 @@
 @if (Cached)
 {
     <p>The runtime is kept in Cache Storage (<code>runtimeCache</code>): reload, and it is not downloaded again.</p>
-    <p><a href="./">Without Cache Storage</a></p>
+    <p><a href="@($"./{Query}")">Without Cache Storage</a></p>
 }
 else
 {
     <p>The runtime is left to the browser's HTTP cache.</p>
-    <p><a href="cached/">With Cache Storage</a></p>
+    <p><a href="@($"cached/{Query}")">With Cache Storage</a></p>
 }
 
 @code {
     bool Cached => Navigation.ToBaseRelativePath(Navigation.Uri).StartsWith("cached/");
+
+    // Carried over to the other page, so ?slow holds there too.
+    string Query => new Uri(Navigation.Uri).Query;
 }
