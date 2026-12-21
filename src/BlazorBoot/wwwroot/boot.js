@@ -14,8 +14,10 @@
 //                   in it shows the percentage downloaded.
 //     retryDelays   The pauses, in milliseconds, before a failed download is tried again. Default
 //                   [250, 1000, 3000]; [] leaves downloads to the runtime.
-//     runtimeCache  The name of a Cache Storage cache to keep the runtime (dotnet.native.*.wasm) in.
-//                   Off by default.
+//     runtimeCache  Whether to keep the runtime (dotnet.native.*.wasm) in Cache Storage: the name of the
+//                   cache to keep it in, true for one of the app's own, or false for none. Default: in the
+//                   app's own when the build says the runtime is 25 MiB or more, as one compiled ahead of
+//                   time can be.
 //     onFailure     Called with the reason when the app cannot start.
 //     startOptions  Passed on to Blazor.start, at its top level or under webAssembly. A loadBootResource
 //                   of its own is asked first, and whatever it returns other than null is used.
@@ -26,6 +28,13 @@
     const sha256 = /^sha256-[A-Za-z0-9+/]{43}=$/;
     const hashes = /^(sha256|sha384|sha512)-([A-Za-z0-9+/]+={0,2})$/;
     const algorithms = { sha256: 'SHA-256', sha384: 'SHA-384', sha512: 'SHA-512' };
+
+    // A runtime this large is kept in Cache Storage when runtimeCache is not given: 25 MiB, the most
+    // Chromium's HTTP cache keeps in one entry on Windows with 2-20 GB of disk free (a browser drops a larger
+    // response whole: https://github.com/dotnet/runtime/issues/138636). A smaller one is left to the HTTP
+    // cache, as Chromium keeps the code it compiled from a runtime that came from the network; it does not
+    // for a runtime from Cache Storage, which is compiled again on every visit.
+    const largeRuntime = 25 * 1024 * 1024;
 
     // The size of each file the runtime downloads, by name, which the package's build target writes into the
     // boot config, and BlazorBoot.lib.module.js hands over once the runtime has read it.
@@ -139,10 +148,34 @@
         }
     }
 
-    // A runtime compiled ahead of time is tens of MB: more than Chromium's HTTP cache keeps in one entry, so
-    // it would be downloaded again on every visit. Cache Storage keeps it instead, under its fingerprinted
-    // URL, which changes with its content, and only once it downloaded whole and passed its integrity check
-    // (so only with a sha256 integrity to check it against).
+    // The Cache Storage cache to keep the runtime in, or null for none: runtimeCache's name; with true, the
+    // app's own, named for its base path, so two apps on one origin keep apart; none with false; and when
+    // runtimeCache is not given, the app's own for a runtime the build says is large. The app's own is
+    // emptied whenever it is not used, so a runtime kept there before does not outstay the need for it.
+    function runtimeStore(option, name) {
+        const own = `blazor-boot ${new URL('.', document.baseURI).pathname}`;
+        let store = null;
+        if (typeof option === 'string' && option !== '') {
+            store = option;
+        } else if (option === true || (option == null && sizes?.[name] >= largeRuntime)) {
+            store = own;
+        }
+
+        if (store !== own) {
+            try {
+                globalThis.caches?.delete(own).catch(() => {});
+            } catch {
+                // Cache Storage blocked: nothing was kept.
+            }
+        }
+
+        return store;
+    }
+
+    // A runtime compiled ahead of time can be tens of MB: more than a browser's HTTP cache keeps in one
+    // entry, so it would be downloaded again on every visit. Cache Storage keeps it instead, under its
+    // fingerprinted URL, which changes with its content, and only once it downloaded whole and passed its
+    // integrity check (so only with a sha256 integrity to check it against).
     async function runtime(uri, integrity, delays, store, file) {
         const url = new URL(uri, document.baseURI).href;
         let cache;
@@ -191,8 +224,11 @@
                 return null;
             }
 
-            if (type === 'dotnetwasm' && options.runtimeCache) {
-                return runtime(defaultUri, integrity, delays, options.runtimeCache, track?.(name));
+            if (type === 'dotnetwasm') {
+                const store = runtimeStore(options.runtimeCache, name);
+                if (store) {
+                    return runtime(defaultUri, integrity, delays, store, track?.(name));
+                }
             }
 
             if (delays.length === 0) {

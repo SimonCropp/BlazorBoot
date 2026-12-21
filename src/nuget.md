@@ -5,7 +5,7 @@ Starts a Blazor WebAssembly app reliably, the same way in every app:
  * Says why the app could not start, on its loading screen, including a browser with WebAssembly turned off.
  * Shows which build is loading (`v1.2.3+abc1234`) before .NET is running.
  * Optionally shows the percentage downloaded, by bytes rather than by files.
- * Optionally keeps a large (AOT) runtime in Cache Storage.
+ * Keeps a large (AOT) runtime in Cache Storage, which a browser's HTTP cache drops ([dotnet/runtime#138636](https://github.com/dotnet/runtime/issues/138636)): one of 25 MiB or more by default.
 
 ```html
 <link rel="stylesheet" href="_content/BlazorBoot/boot.css" />

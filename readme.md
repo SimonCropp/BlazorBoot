@@ -8,7 +8,7 @@ Starts a Blazor WebAssembly app reliably, the same way in every app. Where the `
  * **Says why the app could not start**, on its loading screen. A failure is otherwise only in the browser's console, which a phone does not show, and the spinner spins on. That includes a browser with WebAssembly turned off (Lockdown Mode on an iPhone or iPad), and `blazor.webassembly.js` itself not loading.
  * **Shows which build is loading** (`v1.2.3+abc1234`) before .NET is running, so a page the browser kept from an earlier deploy is plain to see.
  * **Shows the percentage downloaded**, by bytes, optionally. Blazor's own percentage counts files, so a 14MB runtime compiled ahead of time counts the same as a 5KB assembly, and the count sits at about 97% for most of the wait.
- * **Keeps a large runtime in Cache Storage**, optionally. A runtime compiled ahead of time is tens of MB, more than Chromium's HTTP cache keeps in one entry, so it is otherwise downloaded on every visit.
+ * **Keeps a large runtime in Cache Storage.** A runtime compiled ahead of time can be tens of MB, more than a browser's HTTP cache keeps in one entry, so it is otherwise downloaded on every visit. BlazorBoot keeps one of 25 MiB or more there by itself, from its size in the build.
 
 It is for standalone Blazor WebAssembly apps (`blazor.webassembly.js`). Blazor Hybrid downloads nothing, so has nothing for it to do.
 
@@ -28,8 +28,8 @@ dotnet add package BlazorBoot
 
 `src/Sample`, deployed to GitHub Pages from main, compiled ahead of time (so its runtime is about 14MB):
 
- * https://simoncropp.github.io/BlazorBoot/ leaves the runtime to the browser's HTTP cache.
- * https://simoncropp.github.io/BlazorBoot/cached/ keeps it in Cache Storage (`runtimeCache`): reload, and DevTools shows no request for `dotnet.native.*.wasm`.
+ * https://simoncropp.github.io/BlazorBoot/ leaves the runtime to the browser's HTTP cache, as BlazorBoot does by itself with one under 25 MiB.
+ * https://simoncropp.github.io/BlazorBoot/cached/ keeps it in Cache Storage all the same (`runtimeCache`): reload, and DevTools shows no request for `dotnet.native.*.wasm`.
 
 Add `?slow` to either to spread every download over two seconds (`?slow=500` for half a second), so the loading screen and its percentage can be watched on a fast connection, or locally (`dotnet run --project src/Sample --framework net11.0`; the sample also targets .NET 10, for the tests).
 
@@ -79,7 +79,7 @@ All optional.
 | `version` | `window.blazorBootVersion` | Shown on the loading screen. |
 | `loading` | `'.blazor-boot'` | The loading screen, as an element or a selector. `null` for none. |
 | `retryDelays` | `[250, 1000, 3000]` | The pauses, in milliseconds, before a failed download is tried again. `[]` leaves downloads to the runtime. |
-| `runtimeCache` | off | The name of a Cache Storage cache to keep the runtime (`dotnet.native.*.wasm`) in. |
+| `runtimeCache` | by size | Whether to keep the runtime (`dotnet.native.*.wasm`) in Cache Storage: the name of the cache to keep it in, `true` for one of the app's own, or `false` for none. When not given, a runtime of 25 MiB or more is kept, in the app's own. |
 | `onFailure` | none | Called with the reason when the app cannot start. |
 | `startOptions` | none | Passed on to `Blazor.start`, at its top level or under `webAssembly`. A `loadBootResource` of its own is asked first, and whatever it returns other than `null` is used. |
 
@@ -88,11 +88,28 @@ All optional.
 
 ### The runtime cache
 
+A browser keeps a response in its HTTP cache only up to about an eighth of the cache's size, and drops a larger one whole. The cache shrinks as the disk fills: Chromium on Windows keeps at most 40 MiB in one entry, and 25 MiB with 2-20 GB of disk free ([the figures for each browser](https://gist.github.com/pavelsavara/e9cf80e7ac3eb700182c08a717d0c50f)). A runtime compiled ahead of time can be more than that (41MB in [dotnet/runtime#138636](https://github.com/dotnet/runtime/issues/138636)), and is then downloaded whole on every visit. Cache Storage keeps it instead.
+
+Cache Storage has a cost of its own. Chromium keeps the code it compiles from a runtime that came from the network, so that when the HTTP cache serves the runtime again, it need not be compiled again. For a runtime from Cache Storage it does not, so that one is compiled on every visit.
+
+So by default, BlazorBoot keeps the runtime in Cache Storage only when the build says it is 25 MiB or more, and leaves a smaller one to the HTTP cache:
+
+| `runtimeCache` | |
+| --- | --- |
+| not given | Kept when the build says the runtime is 25 MiB or more, in a cache of the app's own. With no sizes from the build (`BlazorBootWriteSizes`), never kept. |
+| `true` | Always kept, in a cache of the app's own. |
+| `'myapp-runtime'` | Always kept, in the cache named. |
+| `false` | Never kept. |
+
 ```js
-BlazorBoot.start({ name: 'MyApp', runtimeCache: 'myapp-runtime' });
+BlazorBoot.start({ name: 'MyApp', runtimeCache: true });
 ```
 
-The runtime is kept under its fingerprinted URL, which changes with its content, and only once it downloaded whole and passed its integrity check (so only with a sha256 integrity, which a publish gives it). Earlier builds' runtimes are deleted as a new one is kept. Worth it for an app published with `RunAOTCompilation`. For an interpreted app the browser's HTTP cache already keeps the runtime.
+The size is the uncompressed one, which is what Safari counts. Chromium and Firefox count the compressed bytes, so from a host that compresses, a runtime of 25 MiB or more may fit their HTTP cache after all: give `false` to leave it there.
+
+The app's own cache is named for the app's base path (`blazor-boot /BlazorBoot/`), so two apps on one origin (two SharePoint libraries, say) keep apart. A start that does not use it deletes it, so a runtime kept there does not stay once the app is given `false`, or a smaller runtime.
+
+The runtime is kept under its fingerprinted URL, which changes with its content, and only once it downloaded whole and passed its integrity check (so only with a sha256 integrity, which a publish gives it). Earlier builds' runtimes are deleted as a new one is kept.
 
 
 ### The version
@@ -176,12 +193,12 @@ flowchart TD
     useOwn["Use it"]
     module{"A JavaScript module, such as dotnet.js?"}
     byUrl["Leave it to the runtime, which imports it by URL"]
-    isRuntime{"The runtime .wasm, with runtimeCache set?"}
+    isRuntime{"The runtime .wasm, to be kept (runtimeCache, or 25 MiB or more)?"}
     kept{"Kept in Cache Storage?"}
     fromCache["Hand over the kept copy"]
     download["Download it"]
     ok{"Downloaded?"}
-    handOver["Hand it over; a runtime with runtimeCache set is also kept, in the background"]
+    handOver["Hand it over; a runtime to be kept is also put in Cache Storage, in the background"]
     pause["Wait 250ms, then 1s, then 3s"]
     giveUp["Hand over the last failure, and the runtime gives up"]
 

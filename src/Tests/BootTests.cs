@@ -77,7 +77,8 @@ public class BootTests(string framework)
 
     // With nothing wrong, each framework file is downloaded once, and the loading screen was given the
     // version the build wrote. A retry that a normal start set off (an expected 404, say) would show here.
-    // Without runtimeCache, nothing goes in Cache Storage.
+    // Without runtimeCache, a runtime this small (not compiled ahead of time) is left to the HTTP cache, so
+    // nothing goes in Cache Storage.
     [Test]
     public async Task Starts()
     {
@@ -251,13 +252,49 @@ public class BootTests(string framework)
 
         await page.GotoAsync(Root + "cached/");
         await AssertStartedAsync(page);
-        await WaitForCachedRuntimeAsync(page);
+        await WaitForCachedRuntimeAsync(page, "blazor-boot-sample");
 
         await page.ReloadAsync();
         await AssertStartedAsync(page);
 
         var runtime = requests.Keys.Single(_ => _.EndsWith(".wasm"));
         await Assert.That(requests[runtime]).IsEqualTo(1);
+    }
+
+    // Without runtimeCache, a runtime the build says is 25 MiB or more, as one compiled ahead of time can be,
+    // is kept in Cache Storage anyway, in a cache named for the app's base path. ?runtimeSize stands in for
+    // such a runtime.
+    [Test]
+    public async Task RuntimeCache_IsOnForALargeRuntime()
+    {
+        var page = await browser!.NewPageAsync();
+        var requests = Count(page, "/_framework/dotnet.native.");
+
+        await page.GotoAsync(Root + "?runtimeSize=30000000");
+        await AssertStartedAsync(page);
+        await WaitForCachedRuntimeAsync(page, "blazor-boot /");
+
+        await page.ReloadAsync();
+        await AssertStartedAsync(page);
+
+        var runtime = requests.Keys.Single(_ => _.EndsWith(".wasm"));
+        await Assert.That(requests[runtime]).IsEqualTo(1);
+    }
+
+    // runtimeCache: false leaves even a large runtime to the HTTP cache, and empties the cache BlazorBoot kept
+    // it in before, as it does whenever that cache goes unused.
+    [Test]
+    public async Task RuntimeCache_False_LeavesItOut()
+    {
+        var page = await browser!.NewPageAsync();
+        await page.GotoAsync(Root + "?runtimeSize=30000000");
+        await AssertStartedAsync(page);
+        await WaitForCachedRuntimeAsync(page, "blazor-boot /");
+
+        await page.GotoAsync(Root + "?runtimeSize=30000000&noRuntimeCache");
+        await AssertStartedAsync(page);
+
+        await WaitForAsync(page, "async () => (await caches.keys()).length === 0", "The runtime was left in Cache Storage.");
     }
 
     // An app's own loadBootResource is asked first, and the package's loading still follows when it
@@ -385,12 +422,18 @@ public class BootTests(string framework)
     }
 
     // The runtime is put in the cache in the background, after the app has started.
-    static async Task WaitForCachedRuntimeAsync(IPage page)
+    static Task WaitForCachedRuntimeAsync(IPage page, string store) =>
+        WaitForAsync(
+            page,
+            $"async () => await caches.has('{store}') && (await (await caches.open('{store}')).keys()).length === 1",
+            $"The runtime was never put in the Cache Storage cache '{store}'.");
+
+    // Cache Storage changes in the background, so the page is asked until the condition holds.
+    static async Task WaitForAsync(IPage page, string condition, string failure)
     {
         for (var attempt = 0; attempt < 100; attempt++)
         {
-            var kept = await page.EvaluateAsync<int>("async () => (await (await caches.open('blazor-boot-sample')).keys()).length");
-            if (kept == 1)
+            if (await page.EvaluateAsync<bool>(condition))
             {
                 return;
             }
@@ -398,6 +441,6 @@ public class BootTests(string framework)
             await Task.Delay(100);
         }
 
-        throw new("The runtime was never put in Cache Storage.");
+        throw new(failure);
     }
 }

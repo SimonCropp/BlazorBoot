@@ -1,6 +1,6 @@
 // Starts the sample, for both of its pages. A page names the Cache Storage cache to keep the runtime in with
-// data-runtime-cache on this script's tag (cached/index.html does). The tests vary the rest through the
-// query string, and read the outcome off window.
+// data-runtime-cache on this script's tag (cached/index.html does); without it, BlazorBoot decides by the
+// runtime's size. The tests vary the rest through the query string, and read the outcome off window.
 (() => {
     const script = document.currentScript;
     const query = new URLSearchParams(location.search);
@@ -47,12 +47,32 @@
         document.querySelector('.blazor-boot-progress')?.remove();
     }
 
+    // ?runtimeSize=30000000 tells BlazorBoot the runtime is that many bytes, in place of the size the build
+    // wrote, as a runtime compiled ahead of time can be: large enough for runtimeCache to be on when not given.
+    if (query.has('runtimeSize')) {
+        const configLoaded = BlazorBoot.configLoaded;
+        BlazorBoot.configLoaded = config => {
+            const sizes = config?.extensions?.blazorBoot ?? {};
+            for (const name of Object.keys(sizes)) {
+                if (name.startsWith('dotnet.native.')) {
+                    sizes[name] = Number(query.get('runtimeSize'));
+                }
+            }
+
+            configLoaded(config);
+        };
+    }
+
     const options = {
         name: 'Sample',
         onFailure: reason => window.bootFailure = String(reason?.message ?? reason)
     };
     if (script.dataset.runtimeCache) {
         options.runtimeCache = script.dataset.runtimeCache;
+    }
+
+    if (query.has('noRuntimeCache')) {
+        options.runtimeCache = false;
     }
 
     if (query.has('noRetry')) {
