@@ -2,7 +2,7 @@
 
 [![NuGet Status](https://img.shields.io/nuget/v/BlazorBoot.svg)](https://www.nuget.org/packages/BlazorBoot/)
 
-Starts a Blazor WebAssembly app reliably, the same way in every app:
+Starts a Blazor WebAssembly app reliably, the same way in every app. Where the `blazorwasm` template's `index.html` leaves `blazor.webassembly.js` to start the app itself, BlazorBoot:
 
  * **Retries a framework download that fails.** A dropped connection, or a host swapping files mid-deploy (GitHub Pages does), otherwise stops the whole start until the reader reloads. The .NET runtime retries a download itself, but only twice within about 100ms; BlazorBoot tries again after 250ms, 1s and 3s.
  * **Says why the app could not start**, on its loading screen. A failure is otherwise only in the browser's console, which a phone does not show, and the spinner spins on. That includes a browser with WebAssembly turned off (Lockdown Mode on an iPhone or iPad), and `blazor.webassembly.js` itself not loading.
@@ -10,6 +10,8 @@ Starts a Blazor WebAssembly app reliably, the same way in every app:
  * **Keeps a large runtime in Cache Storage**, optionally. A runtime compiled ahead of time is tens of MB, more than Chromium's HTTP cache keeps in one entry, so it is otherwise downloaded on every visit.
 
 It is for standalone Blazor WebAssembly apps (`blazor.webassembly.js`). Blazor Hybrid downloads nothing, so has nothing for it to do.
+
+An app read on desktop browsers over a steady connection, from a host that replaces a deploy's files all at once, and not compiled ahead of time, may need none of this: the template's start does.
 
 
 ## NuGet
