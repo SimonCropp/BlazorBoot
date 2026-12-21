@@ -4,19 +4,12 @@
 
 Starts a Blazor WebAssembly app reliably, the same way in every app:
 
- * **Retries a framework download that fails.** A dropped connection, or a host swapping files mid-deploy
-   (GitHub Pages does), otherwise stops the whole start until the reader reloads. The .NET runtime retries a
-   download itself, but only twice within about 100ms; BlazorBoot tries again after 250ms, 1s and 3s.
- * **Says why the app could not start**, on its loading screen. A failure is otherwise only in the browser's
-   console, which a phone does not show, and the spinner spins on. That includes a browser with WebAssembly
-   turned off (Lockdown Mode on an iPhone or iPad), and `blazor.webassembly.js` itself not loading.
- * **Shows which build is loading** (`v1.2.3+abc1234`) before .NET is running, so a page the browser kept
-   from an earlier deploy is plain to see.
- * **Keeps a large runtime in Cache Storage**, optionally. A runtime compiled ahead of time is tens of MB,
-   more than Chromium's HTTP cache keeps in one entry, so it is otherwise downloaded on every visit.
+ * **Retries a framework download that fails.** A dropped connection, or a host swapping files mid-deploy (GitHub Pages does), otherwise stops the whole start until the reader reloads. The .NET runtime retries a download itself, but only twice within about 100ms; BlazorBoot tries again after 250ms, 1s and 3s.
+ * **Says why the app could not start**, on its loading screen. A failure is otherwise only in the browser's console, which a phone does not show, and the spinner spins on. That includes a browser with WebAssembly turned off (Lockdown Mode on an iPhone or iPad), and `blazor.webassembly.js` itself not loading.
+ * **Shows which build is loading** (`v1.2.3+abc1234`) before .NET is running, so a page the browser kept from an earlier deploy is plain to see.
+ * **Keeps a large runtime in Cache Storage**, optionally. A runtime compiled ahead of time is tens of MB, more than Chromium's HTTP cache keeps in one entry, so it is otherwise downloaded on every visit.
 
-It is for standalone Blazor WebAssembly apps (`blazor.webassembly.js`). Blazor Hybrid downloads nothing,
-so has nothing for it to do.
+It is for standalone Blazor WebAssembly apps (`blazor.webassembly.js`). Blazor Hybrid downloads nothing, so has nothing for it to do.
 
 
 ## NuGet
@@ -33,14 +26,12 @@ dotnet add package BlazorBoot
 `src/Sample`, deployed to GitHub Pages from main:
 
  * https://simoncropp.github.io/BlazorBoot/ leaves the runtime to the browser's HTTP cache.
- * https://simoncropp.github.io/BlazorBoot/cached/ keeps it in Cache Storage (`runtimeCache`): reload, and
-   DevTools shows no request for `dotnet.native.*.wasm`.
+ * https://simoncropp.github.io/BlazorBoot/cached/ keeps it in Cache Storage (`runtimeCache`): reload, and DevTools shows no request for `dotnet.native.*.wasm`.
 
 
 ## Usage
 
-In `wwwroot/index.html`: the stylesheet, the loading screen inside the app's root element (the app replaces
-it once it renders), and three scripts in place of Blazor's own start:
+In `wwwroot/index.html`: the stylesheet, the loading screen inside the app's root element (the app replaces it once it renders), and three scripts in place of Blazor's own start:
 
 ```html
 <head>
@@ -69,9 +60,7 @@ it once it renders), and three scripts in place of Blazor's own start:
 
 `autostart="false"` matters: BlazorBoot calls `Blazor.start` itself.
 
-A page other than `index.html` works the same way, with its own paths (an `.aspx` page serving the app out
-of a SharePoint library, say). The loading screen is optional: without one on the page nothing is shown, and
-`onFailure` still hears of a failure.
+A page other than `index.html` works the same way, with its own paths (an `.aspx` page serving the app out of a SharePoint library, say). The loading screen is optional: without one on the page nothing is shown, and `onFailure` still hears of a failure.
 
 
 ### Options
@@ -97,17 +86,12 @@ All optional.
 BlazorBoot.start({ name: 'MyApp', runtimeCache: 'myapp-runtime' });
 ```
 
-The runtime is kept under its fingerprinted URL, which changes with its content, and only once it downloaded
-whole and passed its integrity check (so only with a sha256 integrity, which a publish gives it). Earlier
-builds' runtimes are deleted as a new one is kept. Worth it for an app published with `RunAOTCompilation`.
-For an interpreted app the browser's HTTP cache already keeps the runtime.
+The runtime is kept under its fingerprinted URL, which changes with its content, and only once it downloaded whole and passed its integrity check (so only with a sha256 integrity, which a publish gives it). Earlier builds' runtimes are deleted as a new one is kept. Worth it for an app published with `RunAOTCompilation`. For an interpreted app the browser's HTTP cache already keeps the runtime.
 
 
 ### The version
 
-The package's build target writes `blazor-boot-version.js` into the app's `wwwroot` on every build and
-publish, setting `window.blazorBootVersion` to `v$(Version)+<commit>`. It is a static web asset like any
-other (compressed with the rest), and written to `obj`, so nothing generated lands in the source tree.
+The package's build target writes `blazor-boot-version.js` into the app's `wwwroot` on every build and publish, setting `window.blazorBootVersion` to `v$(Version)+<commit>`. It is a static web asset like any other (compressed with the rest), and written to `obj`, so nothing generated lands in the source tree.
 
 | MSBuild property | |
 | --- | --- |
@@ -117,8 +101,7 @@ other (compressed with the rest), and written to `obj`, so nothing generated lan
 
 ### Theming
 
-`boot.css`'s colours are custom properties, each with a fallback, so an app themes the loading screen (dark
-mode included) by setting them:
+`boot.css`'s colours are custom properties, each with a fallback, so an app themes the loading screen (dark mode included) by setting them:
 
 ```css
 :root {
@@ -132,8 +115,7 @@ mode included) by setting them:
 
 ## How it works
 
-`BlazorBoot.start` checks what the app needs before calling `Blazor.start`, and watches the start for
-errors:
+`BlazorBoot.start` checks what the app needs before calling `Blazor.start`, and watches the start for errors:
 
 ```mermaid
 flowchart TD
@@ -160,11 +142,7 @@ flowchart TD
     quiet -->|"500ms pass"| failed
 ```
 
-The wait is there because when a file cannot be downloaded, `Blazor.start` never settles. The failure arrives
-only as unhandled rejections, one per step that gave up, the last being Blazor's own "Failed to start
-platform. Reason: ...". So an uncaught error while the app starts is taken as the start failing once the
-errors have stopped, and the last of them, the most specific, is the reason shown and handed to `onFailure`.
-Once the app has started, errors are the app's own again, for Blazor's error UI.
+The wait is there because when a file cannot be downloaded, `Blazor.start` never settles. The failure arrives only as unhandled rejections, one per step that gave up, the last being Blazor's own "Failed to start platform. Reason: ...". So an uncaught error while the app starts is taken as the start failing once the errors have stopped, and the last of them, the most specific, is the reason shown and handed to `onFailure`. Once the app has started, errors are the app's own again, for Blazor's error UI.
 
 Blazor takes one `loadBootResource`, which the runtime asks for each file it needs. BlazorBoot's answers:
 
@@ -210,5 +188,9 @@ dotnet build src --configuration Release
 src/Tests/bin/Release/net11.0/Tests
 ```
 
-The tests publish `src/Sample`, serve it, and drive it in Chromium through Playwright, failing downloads as
-the network would.
+The tests publish `src/Sample`, serve it, and drive it in Chromium through Playwright, failing downloads as the network would.
+
+
+## Icon
+
+https://thenounproject.com/icon/fire-boot-8206723/s
