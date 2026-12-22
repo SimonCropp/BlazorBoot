@@ -7,10 +7,10 @@
     <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="11.0.1" Condition="'$(TargetFramework)' != 'net10.0'" />
     <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="11.0.1" Condition="'$(TargetFramework)' != 'net10.0'" />
     <!-- The sample is also built for .NET 10, which the package supports, and the tests drive that build too. -->
-    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.16" Condition="'$(TargetFramework)' == 'net10.0'" />
-    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.16" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="11.0.1" Condition="'$(TargetFramework)' == 'net10.0'" />
+    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="11.0.1" Condition="'$(TargetFramework)' == 'net10.0'" />
     <PackageVersion Include="Microsoft.Playwright" Version="1.66.1" />
     <PackageVersion Include="ProjectDefaults" Version="1.0.195" />
-    <PackageVersion Include="TUnit" Version="1.95.9" />
+    <PackageVersion Include="TUnit" Version="1.95.10" />
   </ItemGroup>
 </Project>
