@@ -21,10 +21,13 @@
       <_BlazorBootVersionText>$(BlazorBootVersion)</_BlazorBootVersionText>
       <_BlazorBootVersionText Condition="'$(_BlazorBootVersionText)' == '' And '$(_BlazorBootCommit)' != ''">v$(Version)+$(_BlazorBootCommit)</_BlazorBootVersionText>
       <_BlazorBootVersionText Condition="'$(_BlazorBootVersionText)' == ''">v$(Version)</_BlazorBootVersionText>
+      <!-- A string in the script, so its backslashes and quotes are escaped; then escaped for MSBuild, so a
+           semicolon in it does not split it into lines. -->
+      <_BlazorBootVersionLiteral>$(_BlazorBootVersionText.Replace('\', '\\').Replace(`'`, `\'`))</_BlazorBootVersionLiteral>
       <_BlazorBootVersionScript>$(IntermediateOutputPath)blazor-boot-version.js</_BlazorBootVersionScript>
     </PropertyGroup>
     <WriteLinesToFile File="$(_BlazorBootVersionScript)"
-                      Lines="window.blazorBootVersion = '$(_BlazorBootVersionText)'%3B"
+                      Lines="window.blazorBootVersion = '$([MSBuild]::Escape($(_BlazorBootVersionLiteral)))'%3B"
                       Overwrite="true"
                       WriteOnlyWhenDifferent="true" />
     <ItemGroup>
@@ -41,8 +44,9 @@
     loadBootResource (dotnet.native.y8zzxuvadh.wasm). The boot config is written into dotnet.js, which the
     SDK fingerprints and compresses after, so nothing is left stale.
 
-    BlazorBoot.lib.module.js hands the sizes to boot.js. Listed as a WasmModuleAfterConfigLoaded, it is
-    imported by the runtime once the boot config is read, before anything downloads, and given the config.
+    BlazorBoot.lib.module.js hands the sizes to boot.js. The SDK lists every library initializer in the boot
+    config as a module the runtime imports once the config is read (modulesAfterConfigLoaded), so the runtime
+    imports it then, before anything downloads, and gives it the config. Nothing here has to list it.
 
     A build and a publish each write their own boot config, from different files (a publish's are trimmed,
     and maybe compiled ahead of time), so each writes its own sizes. The targets hooked and the items read
@@ -65,7 +69,6 @@
         <BootName>$([System.IO.Path]::GetFileName($([System.Text.RegularExpressions.Regex]::Replace('%(RelativePath)', '$(_BlazorBootFingerprint)', '.%(Fingerprint)'))))</BootName>
       </_BlazorBootBuildFile>
       <_BlazorBootBuildSize Include="@(_BlazorBootBuildFile->'%(BootName)')" />
-      <_BlazorBootBuildModule Include="@(StaticWebAsset)" Condition="'%(AssetTraitValue)' == 'JSLibraryModule' And '%(AssetKind)' != 'Publish' And '%(Filename)%(Extension)' == 'BlazorBoot.lib.module.js'" />
     </ItemGroup>
     <RemoveDuplicates Inputs="@(_BlazorBootBuildSize)">
       <Output TaskParameter="Filtered" ItemName="_BlazorBootBuildSizeUnique" />
@@ -77,7 +80,6 @@
                       Condition="'@(_BlazorBootBuildSizeUnique)' != ''" />
     <ItemGroup Condition="'@(_BlazorBootBuildSizeUnique)' != ''">
       <WasmBootConfigExtension Include="$(_BlazorBootBuildSizes)" Key="blazorBoot" />
-      <WasmModuleAfterConfigLoaded Include="@(_BlazorBootBuildModule)" Exclude="@(WasmModuleAfterConfigLoaded)" />
       <FileWrites Include="$(_BlazorBootBuildSizes)" />
     </ItemGroup>
   </Target>
@@ -95,7 +97,6 @@
         <BootName>$([System.IO.Path]::GetFileName($([System.Text.RegularExpressions.Regex]::Replace('%(RelativePath)', '$(_BlazorBootFingerprint)', '.%(Fingerprint)'))))</BootName>
       </_BlazorBootPublishFile>
       <_BlazorBootPublishSize Include="@(_BlazorBootPublishFile->'%(BootName)')" />
-      <_BlazorBootPublishModule Include="@(StaticWebAsset)" Condition="'%(AssetTraitValue)' == 'JSLibraryModule' And '%(AssetKind)' != 'Build' And '%(Filename)%(Extension)' == 'BlazorBoot.lib.module.js'" />
     </ItemGroup>
     <RemoveDuplicates Inputs="@(_BlazorBootPublishSize)">
       <Output TaskParameter="Filtered" ItemName="_BlazorBootPublishSizeUnique" />
@@ -109,8 +110,6 @@
     <ItemGroup Condition="'@(_BlazorBootPublishSizeUnique)' != ''">
       <WasmBootConfigExtension Remove="$(IntermediateOutputPath)blazor-boot-sizes.json" />
       <WasmBootConfigExtension Include="$(_BlazorBootPublishSizes)" Key="blazorBoot" />
-      <WasmModuleAfterConfigLoaded Remove="@(WasmModuleAfterConfigLoaded)" Condition="'%(Filename)%(Extension)' == 'BlazorBoot.lib.module.js'" />
-      <WasmModuleAfterConfigLoaded Include="@(_BlazorBootPublishModule)" />
       <FileWrites Include="$(_BlazorBootPublishSizes)" />
     </ItemGroup>
   </Target>

@@ -110,6 +110,47 @@ public class BootTests(string framework)
         await Assert.That(caches).IsEqualTo(0);
     }
 
+    // On the next visit, each framework file comes from the HTTP cache without asking the server, as the
+    // runtime's own download would take it: the boot config gives each fingerprinted file force-cache. The
+    // same whether boot.js reads the file as it arrives, for the percentage, or not (?noProgress).
+    [Test]
+    [Arguments("")]
+    [Arguments("?noProgress")]
+    public async Task TakesEachFileFromTheHttpCacheOnTheNextVisit(string query)
+    {
+        var page = await browser!.NewPageAsync();
+        await page.GotoAsync(Root + query);
+        await AssertStartedAsync(page);
+
+        await RevisitAsync(page, Root + query);
+
+        var transferred = await TransferredAsync(page, @"/_framework/[^/]+\.wasm$");
+        await Assert.That(transferred.Count).IsGreaterThan(0);
+        await Assert.That(transferred.Values.All(_ => _ == 0)).IsTrue();
+    }
+
+    // A file is checked against its integrity hash unless the app tells the runtime not to check
+    // (disableIntegrityCheck, through configureRuntime), as the runtime's own download would be. Here
+    // System.Private.CoreLib has a hash in the boot config that its bytes do not have: checked, the app
+    // cannot start; not checked, it starts.
+    [Test]
+    [Arguments("?wrongHash", false)]
+    [Arguments("?wrongHash&noIntegrityCheck", true)]
+    public async Task ChecksHashesUnlessTheRuntimeIsToldNotTo(string query, bool starts)
+    {
+        var page = await browser!.NewPageAsync();
+
+        await page.GotoAsync(Root + query);
+
+        if (starts)
+        {
+            await AssertStartedAsync(page);
+            return;
+        }
+
+        await AssertFailedAsync(page);
+    }
+
     // The first two files the runtime imports are preloaded, so neither waits on the file that leads to it.
     // dotnet.js is fetched while blazor.webassembly.js, which imports it, is held back: from the
     // <link rel="preload"> the SDK fills in (OverrideHtmlAssetPlaceholders). BlazorBoot.lib.module.js is
@@ -348,29 +389,58 @@ public class BootTests(string framework)
         await Assert.That(error).IsEqualTo("Blazor.start threw.");
     }
 
-    // An error while the app starts is taken as the start failing, and is shown as the reason: one thrown and
-    // not caught, one from a script of another origin (which the browser hides but for "Script error."), and a
-    // promise rejected with a string or with nothing. Blazor's download of System.Private.CoreLib is held
-    // meanwhile, so that error is the only one. Once the download is let go, Blazor finishes starting after
-    // all, which does not change the outcome.
+    // An error from Blazor's or the runtime's scripts while the app starts is the start's, and ends it, once the
+    // errors have stopped for a moment: one thrown and not caught, or a promise rejected, here from a stand-in
+    // script under _framework/. It is shown as the reason, and onFailure hears of it. Blazor's download of
+    // System.Private.CoreLib is held meanwhile, so that error is the only one. Once the download is let go,
+    // Blazor finishes starting after all, which does not change the outcome.
     [Test]
-    [Arguments("thrown", "Broke while starting.")]
-    [Arguments("crossOrigin", "Script error.")]
-    [Arguments("rejected", "Broke while starting.")]
-    [Arguments("rejectedWithNothing", "Unknown error")]
-    public async Task ShowsAnErrorThatArrivesWhileTheAppStarts(string error, string expected)
+    [Arguments("throw new Error('Broke in the framework.');")]
+    [Arguments("Promise.reject(new Error('Broke in the framework.'));")]
+    public async Task EndsTheStartOnAnErrorOfTheFrameworks(string script)
     {
         var page = await browser!.NewPageAsync();
-        var held = new TaskCompletionSource();
-        var release = new TaskCompletionSource();
+        var (held, release) = await HoldCoreLibAsync(page);
         await page.RouteAsync(
-            "**/_framework/System.Private.CoreLib.*.wasm",
-            async _ =>
-            {
-                held.TrySetResult();
-                await release.Task;
-                await _.ContinueAsync();
-            });
+            "**/_framework/broken.js",
+            _ => _.FulfillAsync(
+                new()
+                {
+                    ContentType = "text/javascript",
+                    Body = script
+                }));
+
+        await page.GotoAsync(Root);
+        await held.WaitAsync(TimeSpan.FromSeconds(60));
+        await page.EvaluateAsync("() => { const script = document.createElement('script'); script.src = '_framework/broken.js'; document.head.append(script); }");
+
+        await AssertFailedAsync(page);
+        var shown = await page.TextContentAsync(".blazor-boot-error");
+        await Assert.That(shown).IsEqualTo("Broke in the framework.");
+        var failure = await page.EvaluateAsync<string?>("window.bootFailure");
+        await Assert.That(failure).IsEqualTo(shown);
+
+        release.SetResult();
+        await page.WaitForSelectorAsync("#started");
+        var started = await page.EvaluateAsync<bool>("window.bootStarted");
+        await Assert.That(started).IsFalse();
+    }
+
+    // An error from anywhere else on the page while the app starts (an analytics script failing, say) is the
+    // page's own, not the start's: one thrown and not caught, one from a script of another origin (which the
+    // browser hides but for "Script error."), and a promise rejected with a string or with nothing. Nothing is
+    // shown, and the start goes on: Blazor's download of System.Private.CoreLib is held past the moment an error
+    // of the start's would have ended it, then let go, and the app starts.
+    [Test]
+    [Arguments("thrown")]
+    [Arguments("crossOrigin")]
+    [Arguments("rejected")]
+    [Arguments("rejectedWithNothing")]
+    public async Task IgnoresAnErrorFromElsewhereWhileTheAppStarts(string error)
+    {
+        var page = await browser!.NewPageAsync();
+        await page.AddInitScriptAsync(recordErrors);
+        var (held, release) = await HoldCoreLibAsync(page);
         await page.RouteAsync(
             "http://elsewhere.test/broken.js",
             _ => _.FulfillAsync(
@@ -381,17 +451,18 @@ public class BootTests(string framework)
                 }));
 
         await page.GotoAsync(Root);
-        await held.Task.WaitAsync(TimeSpan.FromSeconds(60));
+        await held.WaitAsync(TimeSpan.FromSeconds(60));
         await page.EvaluateAsync(errors[error]);
+        await WaitForAsync(page, "() => window.pageErrors.length > 0", "The error never arrived.");
+        await Task.Delay(1000);
 
-        await AssertFailedAsync(page);
-        var shown = await page.TextContentAsync(".blazor-boot-error");
-        await Assert.That(shown).IsEqualTo(expected);
+        var pending = await page.EvaluateAsync<bool>("window.bootStarted === undefined");
+        await Assert.That(pending).IsTrue();
+        var failed = await page.EvaluateAsync<bool>("document.querySelector('.blazor-boot').classList.contains('blazor-boot-failed')");
+        await Assert.That(failed).IsFalse();
 
         release.SetResult();
-        await page.WaitForSelectorAsync("#started");
-        var started = await page.EvaluateAsync<bool>("window.bootStarted");
-        await Assert.That(started).IsFalse();
+        await AssertStartedAsync(page);
     }
 
     // Each run in the page, and returns nothing, so a rejected promise is left unhandled.
@@ -402,6 +473,26 @@ public class BootTests(string framework)
         ["rejected"] = "() => { Promise.reject('Broke while starting.'); }",
         ["rejectedWithNothing"] = "() => { Promise.reject(); }"
     };
+
+    // An init script that notes each uncaught error and each promise rejection nothing handled.
+    const string recordErrors = "window.pageErrors = []; addEventListener('error', event => window.pageErrors.push(event.message)); addEventListener('unhandledrejection', event => window.pageErrors.push(String(event.reason)));";
+
+    // Holds Blazor's download of System.Private.CoreLib, once it is asked for, until released: the start is then
+    // under way, and stays so.
+    static async Task<(Task Held, TaskCompletionSource Release)> HoldCoreLibAsync(IPage page)
+    {
+        var held = new TaskCompletionSource();
+        var release = new TaskCompletionSource();
+        await page.RouteAsync(
+            "**/_framework/System.Private.CoreLib.*.wasm",
+            async _ =>
+            {
+                held.TrySetResult();
+                await release.Task;
+                await _.ContinueAsync();
+            });
+        return (held.Task, release);
+    }
 
     // loading names the loading screen, by a selector or as an element. Here it is #app, around the sample's
     // .blazor-boot, so the failure is shown on #app, not on .blazor-boot, as it would be by default.
@@ -441,6 +532,54 @@ public class BootTests(string framework)
         await Assert.That(message).IsEqualTo("Loading Sample...");
         var hidden = await page.EvaluateAsync<bool>("document.querySelector('.blazor-boot-error').hidden");
         await Assert.That(hidden).IsTrue();
+    }
+
+    // A loading selector that is not one is the reason the app could not start, for onFailure, not a throw.
+    [Test]
+    public async Task ReportsALoadingSelectorThatIsNotOne()
+    {
+        var page = await browser!.NewPageAsync();
+
+        await page.GotoAsync(Root + "?loading=%23");
+
+        await Assert.That(await OutcomeAsync(page)).IsFalse();
+        var failure = await page.EvaluateAsync<string?>("window.bootFailure");
+        await Assert.That(failure).Contains("not a valid selector");
+    }
+
+    // An onFailure that throws does not keep start from settling: start resolves false all the same, and the
+    // throw is reported as uncaught, as it would be without BlazorBoot. Whether the start fails at once
+    // (WebAssembly turned off) or once it is under way (a download that never arrives).
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task SettlesWhenOnFailureThrows(bool atOnce)
+    {
+        var page = await browser!.NewPageAsync();
+        if (atOnce)
+        {
+            await page.AddInitScriptAsync("delete globalThis.WebAssembly;");
+        }
+        else
+        {
+            await page.RouteAsync(
+                "**/_framework/System.Private.CoreLib.*.wasm",
+                _ => _.AbortAsync("failed"));
+        }
+
+        var thrown = new TaskCompletionSource();
+        page.PageError += (_, error) =>
+        {
+            if (error.Contains("onFailure threw."))
+            {
+                thrown.TrySetResult();
+            }
+        };
+
+        await page.GotoAsync(Root + "?throwingOnFailure");
+
+        await AssertFailedAsync(page);
+        await thrown.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     // Without a name, the failure message calls it "The app".
@@ -527,7 +666,8 @@ public class BootTests(string framework)
         await WaitForAsync(page, "async () => (await caches.keys()).length === 0", "The runtime was left in Cache Storage.");
     }
 
-    // A runtime kept by an earlier build, under its own fingerprinted URL, goes once this build's is kept.
+    // A runtime kept by an earlier build, under its own fingerprinted URL, goes once this build's is kept. The
+    // cache is named by the app, which may keep entries of its own in it, and those stay.
     [Test]
     public async Task RuntimeCache_RemovesAnEarlierBuildsRuntime()
     {
@@ -539,6 +679,7 @@ public class BootTests(string framework)
             async () => {
                 const cache = await caches.open('blazor-boot-sample');
                 await cache.put(new URL('_framework/dotnet.native.earlier.wasm', location.href).href, new Response('An earlier build.'));
+                await cache.put(new URL('api/offline-data.json', location.href).href, new Response("The app's own."));
             }
             """);
 
@@ -549,11 +690,101 @@ public class BootTests(string framework)
             page,
             """
             async () => {
-                const kept = await (await caches.open('blazor-boot-sample')).keys();
-                return kept.length === 1 && !kept[0].url.includes('earlier');
+                const kept = (await (await caches.open('blazor-boot-sample')).keys()).map(_ => _.url);
+                return kept.length === 2 &&
+                    kept.some(_ => _.endsWith('/api/offline-data.json')) &&
+                    kept.some(_ => _.includes('/dotnet.native.') && !_.includes('earlier'));
             }
             """,
-            "The earlier build's runtime was left in Cache Storage.");
+            "The cache does not hold this build's runtime and the app's own entry alone.");
+    }
+
+    // A runtime kept under the runtime's URL alone, without its integrity hash, is not taken for this build's: an
+    // earlier build that does not fingerprint its files keeps its runtime under the same URL (as does BlazorBoot
+    // 1.0). The runtime is downloaded, and that one goes.
+    [Test]
+    public async Task RuntimeCache_TakesNoRuntimeKeptWithoutItsHash()
+    {
+        var page = await browser!.NewPageAsync();
+        await page.GotoAsync(Root + "cached/");
+        await AssertStartedAsync(page);
+        await WaitForCachedRuntimeAsync(page, "blazor-boot-sample");
+        await page.EvaluateAsync(
+            """
+            async () => {
+                const cache = await caches.open('blazor-boot-sample');
+                const [kept] = await cache.keys();
+                await cache.delete(kept);
+                const url = new URL(kept.url);
+                url.search = '';
+                await cache.put(url.href, new Response('Another build.', { headers: { 'Content-Type': 'application/wasm' } }));
+            }
+            """);
+
+        await page.ReloadAsync();
+
+        await AssertStartedAsync(page);
+        await WaitForAsync(
+            page,
+            """
+            async () => {
+                const kept = await (await caches.open('blazor-boot-sample')).keys();
+                return kept.length === 1 && new URL(kept[0].url).search !== '';
+            }
+            """,
+            "The runtime kept without its hash was left in Cache Storage.");
+    }
+
+    // A runtime from Cache Storage the app cannot start with, as one damaged on disk, is not kept: that start
+    // fails, and the next visit downloads the runtime again, and starts.
+    [Test]
+    public async Task RuntimeCache_ForgetsARuntimeTheAppCannotStartWith()
+    {
+        var page = await browser!.NewPageAsync();
+        await page.GotoAsync(Root + "cached/");
+        await AssertStartedAsync(page);
+        await WaitForCachedRuntimeAsync(page, "blazor-boot-sample");
+        await page.EvaluateAsync(
+            """
+            async () => {
+                const cache = await caches.open('blazor-boot-sample');
+                const [kept] = await cache.keys();
+                await cache.put(kept, new Response('Damaged.', { headers: { 'Content-Type': 'application/wasm' } }));
+            }
+            """);
+
+        await page.ReloadAsync();
+        await AssertFailedAsync(page);
+        await WaitForAsync(
+            page,
+            "async () => (await (await caches.open('blazor-boot-sample')).keys()).length === 0",
+            "The damaged runtime was left in Cache Storage.");
+
+        await page.ReloadAsync();
+        await AssertStartedAsync(page);
+    }
+
+    // When the runtime is to be kept in Cache Storage but cannot be, it is downloaded as any other file, so the
+    // HTTP cache serves the next visit without asking the server: here with no sha256 integrity to keep it by
+    // (?noIntegrity, for a runtime the build says is large), and with Cache Storage blocked.
+    [Test]
+    [Arguments("?noIntegrity&runtimeSize=30000000", false)]
+    [Arguments("cached/", true)]
+    public async Task RuntimeCache_WhenTheRuntimeCannotBeKept_TheHttpCacheServesIt(string path, bool blocked)
+    {
+        var page = await browser!.NewPageAsync();
+        if (blocked)
+        {
+            await page.AddInitScriptAsync(cacheStorageThrows);
+        }
+
+        await page.GotoAsync(Root + path);
+        await AssertStartedAsync(page);
+
+        await RevisitAsync(page, Root + path);
+
+        var transferred = await TransferredAsync(page, @"/_framework/dotnet\.native\.[a-z0-9]+\.wasm$");
+        await Assert.That(transferred.Values.Single()).IsEqualTo(0);
     }
 
     // Cache Storage can be blocked: caches throwing as it is read, as in a sandboxed frame, or its methods
@@ -570,11 +801,7 @@ public class BootTests(string framework)
                      """;
         if (blocked == "throws")
         {
-            script = """
-                     Object.defineProperty(window, 'caches', {
-                         get() { throw new DOMException('The operation is insecure.', 'SecurityError'); }
-                     });
-                     """;
+            script = cacheStorageThrows;
         }
 
         await page.AddInitScriptAsync(script);
@@ -612,13 +839,16 @@ public class BootTests(string framework)
     }
 
     // An app's own loadBootResource is asked first, and the package's loading still follows when it
-    // returns null.
+    // returns null. It is found at the top level of startOptions even when startOptions also has a
+    // webAssembly of its own.
     [Test]
-    public async Task AsksTheAppsOwnLoaderFirst()
+    [Arguments("?own")]
+    [Arguments("?own&webAssembly")]
+    public async Task AsksTheAppsOwnLoaderFirst(string query)
     {
         var page = await browser!.NewPageAsync();
 
-        await page.GotoAsync(Root + "?own");
+        await page.GotoAsync(Root + query);
 
         await AssertStartedAsync(page);
         var calls = await page.EvaluateAsync<string[]>("window.ownCalls");
@@ -769,6 +999,28 @@ public class BootTests(string framework)
         var message = await page.TextContentAsync(".blazor-boot-message");
         await Assert.That(message).IsEqualTo($"{name} could not start");
     }
+
+    // An init script that has Cache Storage throw as it is read, as in a sandboxed frame.
+    const string cacheStorageThrows = """
+                                      Object.defineProperty(window, 'caches', {
+                                          get() { throw new DOMException('The operation is insecure.', 'SecurityError'); }
+                                      });
+                                      """;
+
+    // Visits a page again, as a new navigation rather than a reload, after the app on it has started.
+    static async Task RevisitAsync(IPage page, string url)
+    {
+        await page.GotoAsync("about:blank");
+        await page.GotoAsync(url);
+        await AssertStartedAsync(page);
+    }
+
+    // The bytes each file whose URL matches the pattern took over the network on the page's last visit, by URL:
+    // 0 for one the HTTP cache served without asking the server.
+    static Task<Dictionary<string, long>> TransferredAsync(IPage page, string pattern) =>
+        page.EvaluateAsync<Dictionary<string, long>>(
+            "pattern => Object.fromEntries(performance.getEntriesByType('resource').filter(_ => new RegExp(pattern).test(_.name)).map(_ => [_.name, _.transferSize]))",
+            pattern);
 
     // An init script that notes each promise rejection nothing handled.
     const string recordRejections = "window.rejections = []; addEventListener('unhandledrejection', event => window.rejections.push(String(event.reason)));";

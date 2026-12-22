@@ -99,9 +99,32 @@
         });
     }
 
+    // ?wrongHash gives System.Private.CoreLib an integrity hash in the boot config that its bytes do not have.
+    if (query.has('wrongHash')) {
+        changeConfig(config => {
+            for (const assets of Object.values(config.resources)) {
+                if (!Array.isArray(assets)) {
+                    continue;
+                }
+
+                for (const asset of assets) {
+                    if (asset.name.startsWith('System.Private.CoreLib.')) {
+                        asset.hash = `sha256-${'A'.repeat(43)}=`;
+                    }
+                }
+            }
+        });
+    }
+
+    // ?throwingOnFailure has onFailure throw, once it has noted the reason, as an app's own code might.
     const options = {
         name: 'Sample',
-        onFailure: reason => window.bootFailure = String(reason?.message ?? reason)
+        onFailure: reason => {
+            window.bootFailure = String(reason?.message ?? reason);
+            if (query.has('throwingOnFailure')) {
+                throw new Error('onFailure threw.');
+            }
+        }
     };
     if (script.dataset.runtimeCache) {
         options.runtimeCache = script.dataset.runtimeCache;
@@ -116,19 +139,32 @@
     }
 
     // ?own gives the sample a loadBootResource of its own, which notes what it is asked for and leaves it to the
-    // package; ?own=uri has it send each .wasm file to a URL of its own instead.
+    // package; ?own=uri has it send each .wasm file to a URL of its own instead. It is at the top level of
+    // startOptions, which also gets a webAssembly of its own with ?webAssembly.
+    const startOptions = {};
     if (query.has('own')) {
         const elsewhere = query.get('own') === 'uri';
-        options.startOptions = {
-            loadBootResource: (type, name, defaultUri) => {
-                (window.ownCalls ??= []).push(name);
-                if (elsewhere && name.endsWith('.wasm')) {
-                    return `${defaultUri}?own`;
-                }
-
-                return null;
+        startOptions.loadBootResource = (type, name, defaultUri) => {
+            (window.ownCalls ??= []).push(name);
+            if (elsewhere && name.endsWith('.wasm')) {
+                return `${defaultUri}?own`;
             }
+
+            return null;
         };
+    }
+
+    if (query.has('webAssembly')) {
+        startOptions.webAssembly = {};
+    }
+
+    // ?noIntegrityCheck tells the runtime not to check the integrity hashes, through its config.
+    if (query.has('noIntegrityCheck')) {
+        startOptions.configureRuntime = builder => builder.withConfig({ disableIntegrityCheck: true });
+    }
+
+    if (Object.keys(startOptions).length > 0) {
+        options.startOptions = startOptions;
     }
 
     // ?loading=#app names the loading screen by a selector, ?loadingElement=#app hands over the element a

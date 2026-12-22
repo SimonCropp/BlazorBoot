@@ -15,8 +15,11 @@
   <ItemGroup>
     <PackageReference Include="ProjectDefaults" PrivateAssets="all" />
 
-  <!-- Imported into an app that references the package (the file name is the package id). -->
-    <None Include="build\BlazorBoot.targets" Pack="true" PackagePath="build\BlazorBoot.targets" />
+  <!-- Imported into an app that references the package (the file name is the package id), and into one
+       that references it through another project, as buildTransitive: the static web assets reach such an
+       app (the SDK's buildTransitive props), so the version script, the sizes and the import map have to as
+       well. A client that knows buildTransitive imports that copy alone; build is for one that does not. -->
+    <None Include="build\BlazorBoot.targets" Pack="true" PackagePath="build\BlazorBoot.targets;buildTransitive\BlazorBoot.targets" />
   </ItemGroup>
 
 </Project>

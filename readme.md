@@ -23,6 +23,8 @@ An app read on desktop browsers over a steady connection, from a host that repla
 dotnet add package BlazorBoot
 ```
 
+An app can also take it through a project of its own that references the package: its build target reaches the app either way.
+
 
 ## Sample
 
@@ -105,9 +107,9 @@ All optional.
 | `retryDelays` | `[250, 1000, 3000]` | The pauses, in milliseconds, before a failed download is tried again. `[]` leaves downloads to the runtime. |
 | `runtimeCache` | by size | Whether to keep the runtime (`dotnet.native.*.wasm`) in Cache Storage: the name of the cache to keep it in, `true` for one of the app's own, or `false` for none. When not given, a runtime of 25 MiB or more is kept, in the app's own. |
 | `onFailure` | none | Called with the reason when the app cannot start. |
-| `startOptions` | none | Passed on to `Blazor.start`, at its top level or under `webAssembly`. A `loadBootResource` of its own is asked first, and whatever it returns other than `null` is used. |
+| `startOptions` | none | Passed on to `Blazor.start`, at its top level or under `webAssembly`. A `loadBootResource` of its own (under `webAssembly`, or else at the top level) is asked first, and whatever it returns other than `null` is used. |
 
-`start` returns a promise of `true` once the app has started, or `false` when it could not. It never rejects.
+`start` returns a promise of `true` once the app has started, or `false` when it could not. It never rejects or throws, even when `onFailure` throws: that is reported as an uncaught error, as it would be without BlazorBoot.
 
 
 ### The runtime cache
@@ -131,9 +133,11 @@ BlazorBoot.start({ name: 'MyApp', runtimeCache: true });
 
 The size is the uncompressed one, which is what Safari counts. Chromium and Firefox count the compressed bytes, so from a host that compresses, a runtime of 25 MiB or more may fit their HTTP cache after all: give `false` to leave it there.
 
-The app's own cache is named for the app's base path (`blazor-boot /BlazorBoot/`), so two apps on one origin (two SharePoint libraries, say) keep apart. A start that does not use it deletes it, so a runtime kept there does not stay once the app is given `false`, or a smaller runtime.
+The app's own cache is named for the app's base path (`blazor-boot /BlazorBoot/`), so two apps on one origin (two SharePoint libraries, say) keep apart. A start that does not use it deletes it, so a runtime kept there does not stay once the app is given `false`, or a smaller runtime. A cache named by `runtimeCache` can hold the app's own entries too: BlazorBoot removes only the app's earlier runtimes from it.
 
-The runtime is kept under its fingerprinted URL, which changes with its content, and only once it downloaded whole and passed its integrity check (so only with a sha256 integrity, which a publish gives it). Earlier builds' runtimes are deleted as a new one is kept.
+The runtime is kept under its URL and its integrity hash, so a runtime of another build is never taken for it, even one under the same URL (an app that does not fingerprint its files). It is kept only once it downloaded whole and passed its integrity check, so only with a sha256 integrity, which a publish gives it. Earlier builds' runtimes are deleted as a new one is kept. Should the app not start with a kept runtime because it does not compile (a copy damaged on disk, say), that one is deleted too, and the next visit downloads it again.
+
+When the runtime cannot be kept (no sha256 integrity, or no Cache Storage, which a browser offers on HTTPS and localhost alone), it is downloaded as any other file, so the HTTP cache still serves it if it can.
 
 
 ### The version
@@ -152,7 +156,7 @@ A `blazor-boot-progress` on the loading screen shows the share of the framework'
 
 The total comes from the build. A browser has none of its own until the last response is in, and a compressing host's `Content-Length` is the compressed size, where the bytes a page reads are unpacked. So the package's build target writes each file's size into the app's boot config, which the SDK puts in `dotnet.js` and fingerprints and compresses after. `BlazorBoot.lib.module.js`, which the runtime imports once it has read the config, before it downloads anything, hands the sizes to `boot.js`. The targets and items the build target reads are the SDK's own, in .NET 10 and 11, not a documented API: should a later SDK change them, no sizes are written, and no percentage is shown.
 
-Counting bytes as they arrive means checking each file's integrity hash in `boot.js`, not the browser. The browser hands over a response it checks against a hash only once the whole file is in, so there is nothing to count until then. `boot.js` downloads without the hash, reads a copy as it arrives, hashes it with WebCrypto, and hands the response to the runtime only once the hash matches, as the browser would. A file that does not match is retried, then refused. Each file is held in memory twice while it downloads (the copy read, and the response waiting), where the browser's own check holds it once. WebCrypto is offered only on HTTPS and localhost, so over plain HTTP the browser checks the hash, and each file is counted once it is in.
+Counting bytes as they arrive means checking each file's integrity hash in `boot.js`, not the browser. The browser hands over a response it checks against a hash only once the whole file is in, so there is nothing to count until then. `boot.js` downloads without the hash, reads the file as it arrives, hashes it with WebCrypto, and hands it to the runtime only once the hash matches, as the browser would. A file that does not match is retried, then refused. An assembly is handed over as the bytes read, so it is held in memory once, as with the browser's own check. The runtime is handed over as the response fetched, as Chromium keys the code it compiles from it on its URL, so it is read from a copy and held twice while it downloads. WebCrypto is offered only on HTTPS and localhost, so over plain HTTP the browser checks the hash, and each file is counted once it is in.
 
 Without a `blazor-boot-progress`, none of this happens, and the browser checks the hashes. Only the files BlazorBoot downloads are counted, so `retryDelays: []` shows no percentage, and a file an app's own `loadBootResource` returns is left out of it. The percentage reaches 100% once the last file is in, which can be a moment before the app starts: a runtime compiled ahead of time still has to be compiled by the browser.
 
@@ -185,7 +189,7 @@ Blazor imports `BlazorBoot.lib.module.js` too, as a library initializer, which i
 flowchart TD
     start(["BlazorBoot.start(options)"])
     version["Show the version on the loading screen"]
-    listen["Listen for uncaught errors and unhandled rejections"]
+    listen["Listen for uncaught errors and unhandled rejections from the start's scripts"]
     wasm{"WebAssembly turned on?"}
     script{"blazor.webassembly.js loaded?"}
     blazor["Blazor.start, with BlazorBoot's loadBootResource"]
@@ -207,6 +211,8 @@ flowchart TD
 ```
 
 The wait is there because when a file cannot be downloaded, `Blazor.start` never settles. The failure arrives only as unhandled rejections, one per step that gave up, the last being Blazor's own "Failed to start platform. Reason: ...". So an uncaught error while the app starts is taken as the start failing once the errors have stopped, and the last of them, the most specific, is the reason shown and handed to `onFailure`. Once the app has started, errors are the app's own again, for Blazor's error UI.
+
+Only the start's own errors count: those from Blazor's and the runtime's scripts (under `_framework/`) and BlazorBoot's, by the script an error was thrown in or the stack of what a promise was rejected with, and WebAssembly's compile, link and runtime errors, which name no script. An error from any other script while the app starts (an analytics script failing, say, during a long download) is the page's own: it is not shown, and the start goes on.
 
 Blazor takes one `loadBootResource`, which the runtime asks for each file it needs. BlazorBoot's answers:
 
@@ -243,6 +249,8 @@ flowchart TD
 ```
 
 With `retryDelays: []`, a file other than a cached runtime is left to the runtime's own download. With a percentage to show, "Download it" checks the file's integrity hash in `boot.js` (see [The percentage](#the-percentage)); a file that does not match counts as not downloaded.
+
+"Download it" fetches the file as the runtime's own download would. It uses the cache mode the boot config gives the file: `force-cache` for a fingerprinted one, so a later visit takes it from the HTTP cache without asking the server. The file is checked against its integrity hash unless the app tells the runtime `disableIntegrityCheck`, and the app's `appsettings` are sent with credentials. A retry goes to the network, past the HTTP cache, so a failure the cache kept (a 404 from mid-deploy) is not all a retry gets.
 
 
 ## Building and testing

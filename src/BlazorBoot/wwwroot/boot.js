@@ -17,17 +17,26 @@
 //     runtimeCache  Whether to keep the runtime (dotnet.native.*.wasm) in Cache Storage: the name of the
 //                   cache to keep it in, true for one of the app's own, or false for none. Default: in the
 //                   app's own when the build says the runtime is 25 MiB or more, as one compiled ahead of
-//                   time can be.
+//                   time can be. A named cache can hold the app's own entries too: only the app's earlier
+//                   runtimes are removed from it.
 //     onFailure     Called with the reason when the app cannot start.
 //     startOptions  Passed on to Blazor.start, at its top level or under webAssembly. A loadBootResource
-//                   of its own is asked first, and whatever it returns other than null is used.
+//                   of its own (under webAssembly, or else at the top level) is asked first, and whatever it
+//                   returns other than null is used.
 //
-// start returns a promise of true once the app has started, or false when it could not; it never rejects.
+// start returns a promise of true once the app has started, or false when it could not. It never rejects or
+// throws, even should onFailure.
 (() => {
     const defaultDelays = [250, 1000, 3000];
     const sha256 = /^sha256-[A-Za-z0-9+/]{43}=$/;
     const hashes = /^(sha256|sha384|sha512)-([A-Za-z0-9+/]+={0,2})$/;
     const algorithms = { sha256: 'SHA-256', sha384: 'SHA-384', sha512: 'SHA-512' };
+
+    // The runtime, by its path: dotnet.native.wasm, fingerprinted (dotnet.native.y8zzxuvadh.wasm) or not.
+    const runtimeFile = /\/dotnet\.native\.([^/]+\.)?wasm$/;
+
+    // The scripts an error has to come from to be the start's: Blazor's and the runtime's, and BlazorBoot's own.
+    const startScripts = /\/_framework\/|\/_content\/BlazorBoot\//;
 
     // A runtime this large is kept in Cache Storage when runtimeCache is not given: 25 MiB, the most
     // Chromium's HTTP cache keeps in one entry on Windows with 2-20 GB of disk free (a browser drops a larger
@@ -36,13 +45,51 @@
     // for a runtime from Cache Storage, which is compiled again on every visit.
     const largeRuntime = 25 * 1024 * 1024;
 
-    // The size of each file the runtime downloads, by name, which the package's build target writes into the
-    // boot config, and BlazorBoot.lib.module.js hands over once the runtime has read it.
-    let sizes;
+    // The runtime's config, which BlazorBoot.lib.module.js hands over once the runtime has read it, before it
+    // downloads anything: the size of each file, by name (its blazorBoot extension, which the package's build
+    // target writes), and the settings the runtime's own downloads follow.
+    let config;
+
+    const sizeOf = name => config?.extensions?.blazorBoot?.[name];
 
     const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
-    const describe = reason => String(reason?.message ?? reason ?? 'Unknown error');
+    function describe(reason) {
+        try {
+            return String(reason?.message ?? reason ?? 'Unknown error');
+        } catch {
+            return 'Unknown error';
+        }
+    }
+
+    // Whether an error is one of WebAssembly's own kinds (CompileError, say), with WebAssembly perhaps off.
+    function wasmError(error, kinds) {
+        const wasm = globalThis.WebAssembly;
+        return kinds.some(kind => typeof wasm?.[kind] === 'function' && error instanceof wasm[kind]);
+    }
+
+    // An error compiling or instantiating a .wasm file: what a damaged runtime gives.
+    const brokenWasm = error => wasmError(error, ['CompileError', 'LinkError']);
+
+    // Whether an error while the app starts is the start's: one from Blazor's, the runtime's or BlazorBoot's
+    // scripts, by the script an uncaught error was thrown in or the stack of what a promise was rejected
+    // with, or a WebAssembly error, which has no script in its stack. An error from any other script (an
+    // analytics script failing, say) is the page's own, and the start goes on.
+    function fromTheStart(error, filename) {
+        if (startScripts.test(filename ?? '')) {
+            return true;
+        }
+
+        if (wasmError(error, ['CompileError', 'LinkError', 'RuntimeError'])) {
+            return true;
+        }
+
+        try {
+            return startScripts.test(String(error?.stack ?? error ?? ''));
+        } catch {
+            return false;
+        }
+    }
 
     // The hash to check a download against here: a single sha256, sha384 or sha512 one, and only with
     // WebCrypto to hash with, which a browser offers on HTTPS and localhost alone.
@@ -53,6 +100,64 @@
         }
 
         return { algorithm: algorithms[match[1]], expected: match[2] };
+    }
+
+    // Each file the boot config lists, by name, with the cache mode and credentials the runtime fetches it
+    // with: force-cache for every fingerprinted one, as its URL changes with its content.
+    let assets;
+
+    function assetOf(name) {
+        if (!assets) {
+            assets = new Map();
+            const collect = value => {
+                if (Array.isArray(value)) {
+                    for (const asset of value) {
+                        if (typeof asset?.name === 'string') {
+                            assets.set(asset.name, asset);
+                        }
+                    }
+
+                    return;
+                }
+
+                if (value && typeof value === 'object') {
+                    for (const inner of Object.values(value)) {
+                        collect(inner);
+                    }
+                }
+            };
+            collect(config?.resources);
+        }
+
+        return assets.get(name);
+    }
+
+    // The fetch the runtime would make for a file, so that a file BlazorBoot downloads is fetched as the
+    // runtime would fetch it, and what an app tells the runtime holds for it too. The cache mode is the boot
+    // config's for the file, else no-cache unless the config says disableNoCacheFetch. A file fetched with
+    // credentials is not checked; any other is checked against its integrity hash unless the config says
+    // disableIntegrityCheck. The app's appsettings, which the runtime adds to the files itself, are fetched
+    // afresh and with credentials.
+    function requestFor(name, integrity) {
+        if (config?.appsettings?.includes(name)) {
+            return { cache: 'no-cache', credentials: 'include' };
+        }
+
+        const asset = assetOf(name);
+        const request = {};
+        if (asset?.cache) {
+            request.cache = asset.cache;
+        } else if (!config?.disableNoCacheFetch) {
+            request.cache = 'no-cache';
+        }
+
+        if (asset?.useCredentials) {
+            request.credentials = 'include';
+        } else if (integrity && !config?.disableIntegrityCheck) {
+            request.integrity = integrity;
+        }
+
+        return request;
     }
 
     // Reads a response as it arrives, telling the file how many bytes are in so far, and returns the bytes
@@ -84,20 +189,29 @@
         return bytes?.subarray(0, length);
     }
 
+    async function check(bytes, hash, url, integrity) {
+        const digest = new Uint8Array(await crypto.subtle.digest(hash.algorithm, bytes));
+        if (btoa(String.fromCharCode(...digest)) !== hash.expected) {
+            throw new Error(`${url} does not match its integrity hash, ${integrity}.`);
+        }
+    }
+
     // One attempt at a download. A file the loading screen counts is read as it arrives, which a download the
     // browser checks against its integrity hash does not allow: the browser hands that response over only
-    // once the whole file is in and checked. So the hash is checked here instead, on a copy read as it
-    // arrives, and the response is handed over only once it matches, as the browser would. It is the response
-    // fetched, not one made from the bytes, so it keeps its URL, which Chromium keys its cache of compiled
-    // WebAssembly on. A hash this cannot check is left to the browser, and the file counted once it is in.
-    async function fetched(url, integrity, cache, file) {
+    // once the whole file is in and checked. So the hash is checked here instead, on the bytes read as they
+    // arrive, and the file is handed over only once they match, as the browser would. A file the runtime
+    // reads whole (an assembly) is handed over as those bytes, so it is held once. The runtime itself
+    // (original) is handed over as the response fetched, which keeps its URL, which Chromium keys its cache of
+    // compiled WebAssembly on: it is read from a copy, so it is held twice while it downloads. A hash this
+    // cannot check is left to the browser, and the file counted once it is in.
+    async function fetched(url, request, file, original) {
         if (!file) {
-            return fetch(url, { cache, integrity: integrity || undefined });
+            return fetch(url, request);
         }
 
-        const hash = hashOf(integrity);
-        if (integrity && !hash) {
-            const checked = await fetch(url, { cache, integrity });
+        const hash = hashOf(request.integrity);
+        if (request.integrity && !hash) {
+            const checked = await fetch(url, request);
             if (checked.ok) {
                 file.loaded(Infinity);
             }
@@ -105,36 +219,47 @@
             return checked;
         }
 
-        const response = await fetch(url, { cache });
+        const response = await fetch(url, { ...request, integrity: undefined });
         if (!response.ok || !response.body) {
             return response;
         }
 
-        const reading = read(response.clone(), file, hash !== null);
         if (!hash) {
             // Nothing to check: handed over as it streams in, and counted alongside.
-            reading.catch(() => {});
+            read(response.clone(), file, false).catch(() => {});
             return response;
         }
 
-        const digest = new Uint8Array(await crypto.subtle.digest(hash.algorithm, await reading));
-        if (btoa(String.fromCharCode(...digest)) !== hash.expected) {
-            throw new Error(`${url} does not match its integrity hash, ${integrity}.`);
+        if (original) {
+            await check(await read(response.clone(), file, true), hash, url, request.integrity);
+            return response;
         }
 
-        return response;
+        const bytes = await read(response, file, true);
+        await check(bytes, hash, url, request.integrity);
+        return new Response(bytes, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers
+        });
     }
 
     // A download that fails, as a network error or an error status, is tried again after each delay in turn.
     // The runtime retries a failed download itself, but twice within about 100ms, and a dropped connection or
     // a host swapping files mid-deploy (GitHub Pages) outlasts that. The last attempt's response or error is
-    // the runtime's to report.
-    async function download(url, integrity, delays, cache, file) {
+    // the runtime's to report. A retry is fetched from the network, past the HTTP cache: with force-cache, a
+    // failure the cache kept (a 404 from mid-deploy, say) would otherwise be all a retry ever got.
+    async function download(url, request, delays, file, original) {
         for (let attempt = 0; ; attempt++) {
             const last = attempt >= delays.length;
             try {
                 file?.loaded(0);
-                const response = await fetched(url, integrity, cache, file);
+                let attemptRequest = request;
+                if (attempt > 0) {
+                    attemptRequest = { ...request, cache: 'reload' };
+                }
+
+                const response = await fetched(url, attemptRequest, file, original);
                 if (response.ok || last) {
                     return response;
                 }
@@ -157,7 +282,7 @@
         let store = null;
         if (typeof option === 'string' && option !== '') {
             store = option;
-        } else if (option === true || (option == null && sizes?.[name] >= largeRuntime)) {
+        } else if (option === true || (option == null && sizeOf(name) >= largeRuntime)) {
             store = own;
         }
 
@@ -172,19 +297,44 @@
         return store;
     }
 
+    // The runtime is kept under its URL and its integrity hash, so a runtime of another build is never taken
+    // for it, even under the same URL (an app that does not fingerprint its files).
+    function keyOf(url, integrity) {
+        const key = new URL(url);
+        key.searchParams.set('blazor-boot-integrity', integrity);
+        return key.href;
+    }
+
+    // Whether a request kept in Cache Storage is an earlier build's runtime of this app: a runtime in the same
+    // folder as this one, kept under another key. Anything else in the cache is left alone.
+    function earlierRuntime(kept, url, key) {
+        if (kept === key) {
+            return false;
+        }
+
+        const keptUrl = new URL(kept);
+        return runtimeFile.test(keptUrl.pathname) && new URL('.', keptUrl).href === new URL('.', url).href;
+    }
+
     // A runtime compiled ahead of time can be tens of MB: more than a browser's HTTP cache keeps in one
-    // entry, so it would be downloaded again on every visit. Cache Storage keeps it instead, under its
-    // fingerprinted URL, which changes with its content, and only once it downloaded whole and passed its
-    // integrity check (so only with a sha256 integrity to check it against).
-    async function runtime(uri, integrity, delays, store, file) {
+    // entry, so it would be downloaded again on every visit. Cache Storage keeps it instead, and only once
+    // it downloaded whole and passed its integrity check (so only with a sha256 integrity to check it
+    // against). Without that, or with Cache Storage unavailable, it is downloaded as any other file, so the
+    // HTTP cache still serves it if it can.
+    async function runtime(uri, request, boot, store, file) {
         const url = new URL(uri, document.baseURI).href;
         let cache;
-        if (sha256.test(integrity)) {
+        let key;
+        if (sha256.test(request.integrity ?? '')) {
+            key = keyOf(url, request.integrity);
             try {
                 cache = await caches.open(store);
-                const kept = await cache.match(url);
+                const kept = await cache.match(key);
                 if (kept) {
                     file?.loaded(Infinity);
+                    // Should the app not start with it (a copy that was damaged on disk, say), it is not kept,
+                    // so the next visit downloads it again.
+                    boot.forget = () => cache.delete(key).catch(() => {});
                     return kept;
                 }
             } catch {
@@ -193,13 +343,14 @@
             }
         }
 
-        const response = await download(url, integrity, delays, 'reload', file);
+        const response = await download(url, request, boot.delays, file, true);
         if (cache && response.ok && !response.redirected) {
-            // Kept in the background, so the runtime compiles as it streams in. Earlier builds' runtimes go.
+            // Kept in the background, so the runtime is handed over without waiting on it. Earlier builds'
+            // runtimes go.
             cache
-                .put(url, response.clone())
+                .put(key, response.clone())
                 .then(() => cache.keys())
-                .then(requests => Promise.all(requests.filter(_ => _.url !== url).map(_ => cache.delete(_))))
+                .then(requests => Promise.all(requests.filter(_ => earlierRuntime(_.url, url, key)).map(_ => cache.delete(_))))
                 .catch(() => {});
         }
 
@@ -209,10 +360,10 @@
     // Blazor takes one loadBootResource, so retrying, the runtime cache and an app's own loader share it.
     // The options are handed over twice: at the top level, where .NET 10's blazor.webassembly.js reads them,
     // and under webAssembly, which .NET 11's reads in their place when there is one (as blazor.web.js does).
-    function blazorOptions(options, delays, track) {
+    function blazorOptions(options, boot) {
         const given = options.startOptions ?? {};
         const webAssembly = { ...(given.webAssembly ?? given) };
-        const own = webAssembly.loadBootResource;
+        const own = webAssembly.loadBootResource ?? given.loadBootResource;
         webAssembly.loadBootResource = (type, name, defaultUri, integrity, behavior) => {
             const result = own?.(type, name, defaultUri, integrity, behavior);
             if (result != null) {
@@ -224,18 +375,19 @@
                 return null;
             }
 
+            const request = requestFor(name, integrity);
             if (type === 'dotnetwasm') {
                 const store = runtimeStore(options.runtimeCache, name);
                 if (store) {
-                    return runtime(defaultUri, integrity, delays, store, track?.(name));
+                    return runtime(defaultUri, request, boot, store, boot.track?.(name));
                 }
             }
 
-            if (delays.length === 0) {
+            if (boot.delays.length === 0) {
                 return null;
             }
 
-            return download(defaultUri, integrity, delays, 'no-cache', track?.(name));
+            return download(defaultUri, request, boot.delays, boot.track?.(name), type === 'dotnetwasm');
         };
 
         return { ...given, ...webAssembly, webAssembly };
@@ -326,7 +478,7 @@
         };
 
         return name => {
-            const size = sizes?.[name];
+            const size = sizeOf(name);
             if (!(size > 0)) {
                 return undefined;
             }
@@ -348,20 +500,35 @@
         };
     }
 
-    function start(options = {}) {
+    function start(given) {
+        const options = given ?? {};
         const name = options.name ?? 'The app';
         const delays = options.retryDelays ?? defaultDelays;
-        const screen = loadingScreen(options.loading);
-        // With retryDelays [], the runtime does the downloads, and BlazorBoot has none to count.
-        const track = delays.length === 0 ? null : progress(screen);
+
+        // A selector that is not one is a failure to report, like any other, rather than a throw.
+        let screen = null;
+        let invalid;
+        try {
+            screen = loadingScreen(options.loading);
+        } catch (error) {
+            invalid = error;
+        }
+
+        const boot = {
+            delays,
+            // With retryDelays [], the runtime does the downloads, and BlazorBoot has none to count.
+            track: delays.length === 0 ? null : progress(screen),
+            // What forgets the runtime handed over from Cache Storage, when there was one.
+            forget: null
+        };
 
         const version = screen?.querySelector('.blazor-boot-version');
         if (version) {
             version.textContent = options.version ?? globalThis.blazorBootVersion ?? '';
         }
 
-        // Whatever goes wrong while the app starts is shown, as it happens: a failure is otherwise only in
-        // the console, which a phone does not show, and the spinner turns on. Once the app has rendered, the
+        // What goes wrong while the app starts is shown, as it happens: a failure is otherwise only in the
+        // console, which a phone does not show, and the spinner turns on. Once the app has rendered, the
         // loading screen is gone and nothing is written.
         const show = reason => {
             if (!screen?.isConnected) {
@@ -385,8 +552,10 @@
         let settled = false;
         let last;
         let quiet;
+        let brokenRuntime = false;
 
-        // Once the start is over, an error is the app's own, for its own error UI.
+        // Once the start is over, an error is the app's own, for its own error UI. start settles before
+        // onFailure is called, so an onFailure that throws does not keep it from settling.
         const finish = started => {
             if (settled) {
                 return;
@@ -396,26 +565,52 @@
             clearTimeout(quiet);
             removeEventListener('error', onError);
             removeEventListener('unhandledrejection', onRejection);
-            if (!started) {
-                show(last);
-                options.onFailure?.(last);
+            resolve(started);
+            if (started) {
+                return;
             }
 
-            resolve(started);
+            show(last);
+            if (brokenRuntime) {
+                boot.forget?.();
+            }
+
+            try {
+                options.onFailure?.(last);
+            } catch (error) {
+                // The app's own error, reported as uncaught, as it would be without BlazorBoot.
+                setTimeout(() => {
+                    throw error;
+                });
+            }
         };
 
         // When a file cannot be downloaded, Blazor.start never settles: the failure arrives only as unhandled
         // rejections, one per step that gave up, the last being Blazor's own "Failed to start platform.
-        // Reason: ...". So an error while the app starts is taken as the start failing, once the errors have
-        // stopped for a moment, and the last of them, the most specific, is the reason.
+        // Reason: ...". So an error from Blazor, the runtime or BlazorBoot while the app starts is taken as the
+        // start failing, once the errors have stopped for a moment, and the last of them, the most specific,
+        // is the reason.
         const failing = reason => {
+            if (settled) {
+                return;
+            }
+
             last = reason;
+            brokenRuntime ||= brokenWasm(reason);
             show(reason);
             clearTimeout(quiet);
             quiet = setTimeout(() => finish(false), 500);
         };
-        const onError = event => failing(event.error ?? event.message);
-        const onRejection = event => failing(event.reason);
+        const onError = event => {
+            if (fromTheStart(event.error, event.filename)) {
+                failing(event.error ?? event.message);
+            }
+        };
+        const onRejection = event => {
+            if (fromTheStart(event.reason)) {
+                failing(event.reason);
+            }
+        };
         addEventListener('error', onError);
         addEventListener('unhandledrejection', onRejection);
 
@@ -423,6 +618,11 @@
             last = reason;
             finish(false);
         };
+
+        if (invalid) {
+            fail(invalid);
+            return outcome;
+        }
 
         if (typeof WebAssembly !== 'object') {
             fail(new Error(`This browser has WebAssembly turned off, and ${name} runs on it. On an iPhone or iPad, Lockdown Mode turns it off.`));
@@ -434,9 +634,9 @@
             return outcome;
         }
 
-        preloadLibraryModule();
         try {
-            Promise.resolve(Blazor.start(blazorOptions(options, delays, track))).then(() => finish(true), fail);
+            preloadLibraryModule();
+            Promise.resolve(Blazor.start(blazorOptions(options, boot))).then(() => finish(true), fail);
         } catch (error) {
             fail(error);
         }
@@ -444,11 +644,12 @@
         return outcome;
     }
 
-    // configLoaded is BlazorBoot.lib.module.js's, not the app's: the runtime's boot config, once it is read.
+    // configLoaded is BlazorBoot.lib.module.js's, not the app's: the runtime's config, once it is read.
     globalThis.BlazorBoot = {
         start,
-        configLoaded: config => {
-            sizes = config?.extensions?.blazorBoot;
+        configLoaded: loaded => {
+            config = loaded;
+            assets = undefined;
         }
     };
 })();
