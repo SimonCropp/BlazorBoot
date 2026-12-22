@@ -1,0 +1,18 @@
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: /src
+    schedule:
+      interval: daily
+    ignore:
+      # Directory.Packages.props pins these per target framework: 10.0.x for net10.0 and 11.0.x for net11.0.
+      # Dependabot cannot tell the conditional entries apart, and a major bump puts the 11.x packages,
+      # which have no net10.0 assets, on the net10.0 build. Patch and minor updates are still offered.
+      - dependency-name: Microsoft.AspNetCore.Components.WebAssembly
+        update-types: [version-update:semver-major]
+      - dependency-name: Microsoft.AspNetCore.Components.WebAssembly.DevServer
+        update-types: [version-update:semver-major]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
