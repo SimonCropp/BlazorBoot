@@ -115,4 +115,29 @@
     </ItemGroup>
   </Target>
 
+  <!--
+    boot.js preloads BlazorBoot.lib.module.js from the page's import map (OverrideHtmlAssetPlaceholders), so
+    the runtime need not read dotnet.js before it is fetched. A publish's import map holds only the modules
+    whose RelativePath carries a hard fingerprint, #[.{fingerprint}]!. Referenced as a project, the module's
+    does. Packed, the SDK writes the fingerprint out (BlazorBoot.uthr1fka6u.lib.module.js): the module is
+    published under that name all the same, but left out of the map, so nothing was preloaded in an app
+    that references the package. The copy of the module the SDK reads for the map is given its pattern
+    back; no other item changes, so the file is published, and named in the boot config, as before.
+
+    The target hooked and the item changed are the SDK's own, in .NET 10 and 11, not a documented API:
+    should a later SDK change them, the module is left out of the map, and fetched once dotnet.js is in.
+  -->
+  <Target Name="_BlazorBootMapPackagedModule"
+          BeforeTargets="GenerateHtmlAssetPlaceholdersPublishStaticWebAssets">
+    <ItemGroup>
+      <_BlazorBootPackagedModule Include="@(_EsModuleCandidateForPublish)"
+                                 Condition="'%(SourceType)' == 'Package' And '%(SourceId)' == 'BlazorBoot' And '%(AssetTraitValue)' == 'JSLibraryModule' And '%(Fingerprint)' != '' And !$([System.String]::Copy('%(RelativePath)').Contains('#['))" />
+      <_BlazorBootPackagedModule>
+        <RelativePath>$([System.String]::Copy('%(RelativePath)').Replace('.%(Fingerprint).', '#[.{fingerprint}]!.'))</RelativePath>
+      </_BlazorBootPackagedModule>
+      <_EsModuleCandidateForPublish Remove="@(_BlazorBootPackagedModule)" />
+      <_EsModuleCandidateForPublish Include="@(_BlazorBootPackagedModule)" />
+    </ItemGroup>
+  </Target>
+
 </Project>

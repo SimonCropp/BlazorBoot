@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly">
+
+  <!-- An app that references BlazorBoot as an app would, as a package: the one this build packed, which
+       Tests.csproj restores from nugets\ and publishes for each .NET the package supports. A package's
+       static web assets reach an app differently from a project's (packing writes their fingerprints into
+       their paths), which the sample, referencing the project, cannot show. Not in the solution: its restore
+       needs the package, which the solution's build makes. -->
+  <PropertyGroup>
+    <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <BlazorEnableTimeZoneSupport>false</BlazorEnableTimeZoneSupport>
+    <IsPackable>false</IsPackable>
+    <OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" />
+    <PackageReference Include="BlazorBoot" VersionOverride="[$(Version)]" />
+  </ItemGroup>
+
+</Project>

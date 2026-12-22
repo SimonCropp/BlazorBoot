@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BlazorBoot package consumer</title>
+    <base href="/" />
+    <link rel="preload" id="webassembly" />
+    <link rel="stylesheet" href="_content/BlazorBoot/boot.css" />
+    <script type="importmap"></script>
+</head>
+
+<body>
+    <div id="app">
+        <div class="blazor-boot">
+            <div class="blazor-boot-spinner"></div>
+            <p class="blazor-boot-message">Loading PackageConsumer...</p>
+            <p class="blazor-boot-progress"></p>
+            <p class="blazor-boot-version"></p>
+            <p class="blazor-boot-error" hidden></p>
+        </div>
+    </div>
+
+    <script src="_framework/blazor.webassembly#[.{fingerprint}].js" autostart="false"></script>
+    <script src="blazor-boot-version.js"></script>
+    <script src="_content/BlazorBoot/boot.js"></script>
+    <script>
+        BlazorBoot.start({ name: 'PackageConsumer' }).then(started => window.bootStarted = started);
+    </script>
+</body>
+
+</html>

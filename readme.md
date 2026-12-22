@@ -88,6 +88,8 @@ Each takes a round trip off the start, before the framework begins to download:
 
 Without them the app starts the same way, two round trips later. The SDK fills in only the `.html` pages in `wwwroot`, and with `OverrideHtmlAssetPlaceholders` set it publishes the framework's scripts under fingerprinted names. So an app started from a page the SDK does not fill in, such as an `.aspx` page, leaves the property unset, and keeps `_framework/blazor.webassembly.js`.
 
+A published import map lists only the modules the SDK takes to be fingerprinted, and it does not take a package's module to be: packing writes the fingerprint into the module's path, which loses the pattern the SDK looks for. So the package's build target gives the module its pattern back where the SDK reads it for the import map, and nothing else changes. That target and the item it changes are the SDK's own, in .NET 10 and 11, not a documented API: should a later SDK change them, the module is left out of the published import map, and fetched once `dotnet.js` is in.
+
 Do not preload the framework's `.wasm` files as well. BlazorBoot downloads them itself, to retry them and count their bytes, and a preload of a runtime kept in [Cache Storage](#the-runtime-cache) would download it from the network on every visit.
 
 

@@ -30,4 +30,55 @@
              Properties="Configuration=$(Configuration);TargetFramework=%(SampleFramework.Identity);PublishDir=$(SamplePublishDir)%(SampleFramework.Identity)\" />
   </Target>
 
+  <!-- PackageConsumer references BlazorBoot as an app would, as a package: the one this build packed (the
+       sample's publish above builds BlazorBoot, which packs on build). Packing writes a static web asset's
+       fingerprint into its path, so what reaches an app from the package can differ from what reaches the
+       sample from the project. Published per target framework (package-publish\net10.0\), for the tests to
+       serve as well.
+
+       The NuGet cache may hold a package of the same version from nuget.org, so the package is restored into a
+       folder of its own, from a config that takes BlazorBoot from nugets\ only, and everything else from the
+       cache, which this build's restore has filled. BlazorBoot is removed from that folder first, so each
+       build gets its own package. Restored and published by a dotnet of its own, for a restore of its own. -->
+  <PropertyGroup>
+    <!-- Where BlazorBoot's build packs it (ProjectDefaults' PackageOutputPath), and CI uploads it from. -->
+    <PackageConsumerPackageSource>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'nugets'))</PackageConsumerPackageSource>
+    <PackageConsumerProject>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '..', 'PackageConsumer', 'PackageConsumer.csproj'))</PackageConsumerProject>
+    <PackageConsumerPublishDir>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', 'bin', '$(Configuration)', 'package-publish'))</PackageConsumerPublishDir>
+    <PackageConsumerPackagesDir>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', 'obj', 'package-consumer', 'packages'))</PackageConsumerPackagesDir>
+    <PackageConsumerNuGetConfig>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', 'obj', 'package-consumer', 'nuget.config'))</PackageConsumerNuGetConfig>
+    <PackageConsumerDotnet>$(DOTNET_HOST_PATH)</PackageConsumerDotnet>
+    <PackageConsumerDotnet Condition="'$(PackageConsumerDotnet)' == ''">dotnet</PackageConsumerDotnet>
+  </PropertyGroup>
+
+  <Target Name="PublishPackageConsumerForTests" AfterTargets="PublishSampleForTests">
+    <PropertyGroup>
+      <_PackageConsumerNuGetConfig>
+&lt;configuration&gt;
+  &lt;packageSources&gt;
+    &lt;clear /&gt;
+    &lt;add key="build" value="$(PackageConsumerPackageSource)" /&gt;
+    &lt;add key="cache" value="$(NuGetPackageRoot)" /&gt;
+  &lt;/packageSources&gt;
+  &lt;packageSourceMapping&gt;
+    &lt;clear /&gt;
+    &lt;packageSource key="build"&gt;
+      &lt;package pattern="BlazorBoot" /&gt;
+    &lt;/packageSource&gt;
+    &lt;packageSource key="cache"&gt;
+      &lt;package pattern="*" /&gt;
+    &lt;/packageSource&gt;
+  &lt;/packageSourceMapping&gt;
+&lt;/configuration&gt;
+      </_PackageConsumerNuGetConfig>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(PackageConsumerNuGetConfig)"
+                      Lines="$(_PackageConsumerNuGetConfig)"
+                      Overwrite="true"
+                      WriteOnlyWhenDifferent="true" />
+    <RemoveDir Directories="$(PackageConsumerPublishDir);$([MSBuild]::NormalizePath('$(PackageConsumerPackagesDir)', 'blazorboot'))" />
+    <Exec Command="&quot;$(PackageConsumerDotnet)&quot; restore &quot;$(PackageConsumerProject)&quot; --configfile &quot;$(PackageConsumerNuGetConfig)&quot; --packages &quot;$(PackageConsumerPackagesDir)&quot; --force --nologo" />
+    <Exec Command="&quot;$(PackageConsumerDotnet)&quot; publish &quot;$(PackageConsumerProject)&quot; --no-restore --configuration $(Configuration) --framework %(SampleFramework.Identity) --output &quot;$(PackageConsumerPublishDir)%(SampleFramework.Identity)&quot; --nologo" />
+  </Target>
+
 </Project>

@@ -10,22 +10,21 @@ public class BootTests(string framework)
 {
     static List<WebApplication> apps = [];
     static Dictionary<string, string> roots = [];
+    static Dictionary<string, string> packageRoots = [];
     static IPlaywright? playwright;
     static IBrowser? browser;
 
     // Where the sample published for this run's framework is served.
     string Root => roots[framework];
 
+    // Where PackageConsumer, which references the package rather than the project, is served.
+    string PackageRoot => packageRoots[framework];
+
     [Before(Class)]
     public static async Task Start()
     {
-        var published = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "sample-publish"));
-        foreach (var directory in Directory.GetDirectories(published))
-        {
-            var app = await Serve(Path.Combine(directory, "wwwroot"));
-            apps.Add(app);
-            roots[Path.GetFileName(directory)] = app.Urls.First() + "/";
-        }
+        await ServeEach("sample-publish", roots);
+        await ServeEach("package-publish", packageRoots);
 
         var exitCode = Program.Main(["install", "chromium"]);
         if (exitCode != 0)
@@ -50,6 +49,18 @@ public class BootTests(string framework)
         foreach (var app in apps)
         {
             await app.DisposeAsync();
+        }
+    }
+
+    // Serves each framework's publish under a folder next to the tests (sample-publish\net10.0\).
+    static async Task ServeEach(string folder, Dictionary<string, string> urls)
+    {
+        var published = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", folder));
+        foreach (var directory in Directory.GetDirectories(published))
+        {
+            var app = await Serve(Path.Combine(directory, "wwwroot"));
+            apps.Add(app);
+            urls[Path.GetFileName(directory)] = app.Urls.First() + "/";
         }
     }
 
@@ -104,12 +115,16 @@ public class BootTests(string framework)
     // <link rel="preload"> the SDK fills in (OverrideHtmlAssetPlaceholders). BlazorBoot.lib.module.js is
     // fetched while dotnet.js, which imports it, is held back: from the <link rel="modulepreload"> boot.js adds,
     // from the page's import map. Each is still fetched once, as the runtime's import takes what was preloaded.
+    // The same holds in an app that references the package: packed, the module's path loses the pattern that
+    // marks it fingerprinted, and the package's build target gives it back, so the module is in the map.
     [Test]
-    [Arguments("", blazorScript, dotnetScript)]
-    [Arguments("", dotnetScript, libraryModule)]
-    [Arguments("cached/", blazorScript, dotnetScript)]
-    [Arguments("cached/", dotnetScript, libraryModule)]
-    public async Task PreloadsWhatTheRuntimeImportsFirst(string path, string held, string preloaded)
+    [Arguments(sample, "", blazorScript, dotnetScript)]
+    [Arguments(sample, "", dotnetScript, libraryModule)]
+    [Arguments(sample, "cached/", blazorScript, dotnetScript)]
+    [Arguments(sample, "cached/", dotnetScript, libraryModule)]
+    [Arguments(package, "", blazorScript, dotnetScript)]
+    [Arguments(package, "", dotnetScript, libraryModule)]
+    public async Task PreloadsWhatTheRuntimeImportsFirst(string app, string path, string held, string preloaded)
     {
         var page = await browser!.NewPageAsync();
         var requests = 0;
@@ -140,11 +155,25 @@ public class BootTests(string framework)
                 await _.ContinueAsync();
             });
 
-        await page.GotoAsync(Root + path);
+        await page.GotoAsync(RootOf(app) + path);
 
         await AssertStartedAsync(page);
         await Assert.That(whileHeld).IsTrue();
         await Assert.That(requests).IsEqualTo(1);
+    }
+
+    // The sample references the project; PackageConsumer, the package.
+    const string sample = "sample";
+    const string package = "package";
+
+    string RootOf(string app)
+    {
+        if (app == package)
+        {
+            return PackageRoot;
+        }
+
+        return Root;
     }
 
     const string blazorScript = @"/_framework/blazor\.webassembly(\.[a-z0-9]+)?\.js$";
