@@ -33,7 +33,7 @@ An app can also take it through a project of its own that references the package
  * https://simoncropp.github.io/BlazorBoot/ leaves the runtime to the browser's HTTP cache, as BlazorBoot does by itself with one under 25 MiB.
  * https://simoncropp.github.io/BlazorBoot/cached/ keeps it in Cache Storage all the same (`runtimeCache`): reload, and DevTools shows no request for `dotnet.native.*.wasm`.
 
-Add `?slow` to either to spread every download over two seconds (`?slow=500` for half a second), so the loading screen and its percentage can be watched on a fast connection, or locally (`dotnet run --project src/Sample --framework net11.0`; the sample also targets .NET 10, for the tests).
+Add `?slow` to either to spread every download over two seconds (`?slow=5000` for five), so the loading screen and its percentage can be watched on a fast connection, or locally (`dotnet run --project src/Sample --framework net11.0`; the sample also targets .NET 10, for the tests).
 
 
 ## Usage
@@ -105,6 +105,7 @@ All optional.
 | `version` | `window.blazorBootVersion` | Shown on the loading screen. |
 | `loading` | `'.blazor-boot'` | The loading screen, as an element or a selector. `null` for none. |
 | `retryDelays` | `[250, 1000, 3000]` | The pauses, in milliseconds, before a failed download is tried again. `[]` leaves downloads to the runtime. |
+| `progressDelay` | `1000` | How long, in milliseconds, the downloads take before the percentage is shown (see [The percentage](#the-percentage)). `0` shows it from the start. |
 | `runtimeCache` | by size | Whether to keep the runtime (`dotnet.native.*.wasm`) in Cache Storage: the name of the cache to keep it in, `true` for one of the app's own, or `false` for none. When not given, a runtime of 25 MiB or more is kept, in the app's own. |
 | `onFailure` | none | Called with the reason when the app cannot start, or its own code throws before it renders. |
 | `gitHubRepo` | none | The app's GitHub repository, as `'owner/name'` or a URL. A failure then has a link that opens a new issue there (see [Reporting a failure](#reporting-a-failure)). |
@@ -192,6 +193,8 @@ The package's build target writes `blazor-boot-version.js` into the app's `wwwro
 ### The percentage
 
 A `blazor-boot-progress` on the loading screen shows the share of the framework's bytes downloaded so far (`42%`). `boot.js` also sets `--blazor-boot-progress` on the loading screen to the same, for a bar of the app's own: `width: var(--blazor-boot-progress, 0%)`.
+
+Neither is set until the downloads have taken a second (`progressDelay`), and not at all when every file is in by then. On a repeat visit the browser's cache serves the lot in a fraction of that, and a percentage would only flicker up to 100% and sit there while the runtime starts. Until it is shown its line is kept empty, so nothing on the loading screen moves when it appears.
 
 The total comes from the build. A browser has none of its own until the last response is in, and a compressing host's `Content-Length` is the compressed size, where the bytes a page reads are unpacked. So the package's build target writes each file's size into the app's boot config, which the SDK puts in `dotnet.js` and fingerprints and compresses after. `BlazorBoot.lib.module.js`, which the runtime imports once it has read the config, before it downloads anything, hands the sizes to `boot.js`. The targets and items the build target reads are the SDK's own, in .NET 10 and 11, not a documented API: should a later SDK change them, no sizes are written, and no percentage is shown.
 

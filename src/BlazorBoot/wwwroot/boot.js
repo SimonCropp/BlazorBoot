@@ -14,6 +14,8 @@
 //                   in it shows the percentage downloaded.
 //     retryDelays   The pauses, in milliseconds, before a failed download is tried again. Default
 //                   [250, 1000, 3000]; [] leaves downloads to the runtime.
+//     progressDelay How long, in milliseconds, the downloads take before the percentage is shown. Default
+//                   1000, so a start from the browser's cache shows none.
 //     runtimeCache  Whether to keep the runtime (dotnet.native.*.wasm) in Cache Storage: the name of the
 //                   cache to keep it in, true for one of the app's own, or false for none. Default: in the
 //                   app's own when the build says the runtime is 25 MiB or more, as one compiled ahead of
@@ -33,6 +35,7 @@
 // resolved true, and onFailure hears of it.
 (() => {
     const defaultDelays = [250, 1000, 3000];
+    const defaultProgressDelay = 1000;
     const sha256 = /^sha256-[A-Za-z0-9+/]{43}=$/;
     const hashes = /^(sha256|sha384|sha512)-([A-Za-z0-9+/]+={0,2})$/;
     const algorithms = { sha256: 'SHA-256', sha384: 'SHA-384', sha512: 'SHA-512' };
@@ -628,7 +631,11 @@
     // The total comes from the build, as a browser has none until the last response is in. Only the files
     // BlazorBoot downloads are counted: one an app's own loadBootResource fetches, or one the build gave no
     // size for, is left out of both. Returns what starts counting a file, given its name.
-    function progress(screen) {
+    //
+    // Nothing is shown until the downloads have taken as long as the delay, and nothing at all when every file
+    // is in by then. On a repeat visit they all come from the browser's cache within a moment, and a
+    // percentage would only flicker up to 100% and sit there while the runtime starts.
+    function progress(screen, delay) {
         const element = screen?.querySelector('.blazor-boot-progress');
         if (!element) {
             return null;
@@ -636,11 +643,20 @@
 
         const files = new Map();
         let total = 0;
+        let due = false;
         let shown;
         const update = () => {
+            if (!due) {
+                return;
+            }
+
             let loaded = 0;
             for (const bytes of files.values()) {
                 loaded += bytes;
+            }
+
+            if (shown === undefined && loaded === total) {
+                return;
             }
 
             const percent = Math.floor(loaded * 100 / total);
@@ -657,6 +673,16 @@
             const size = sizeOf(name);
             if (!(size > 0)) {
                 return undefined;
+            }
+
+            if (files.size === 0) {
+                // A space holds the percentage's line, so the rest of the loading screen does not move when
+                // the percentage appears.
+                element.textContent = '\u00a0';
+                setTimeout(() => {
+                    due = true;
+                    update();
+                }, delay);
             }
 
             if (!files.has(name)) {
@@ -693,7 +719,7 @@
         const boot = {
             delays,
             // With retryDelays [], the runtime does the downloads, and BlazorBoot has none to count.
-            track: delays.length === 0 ? null : progress(screen),
+            track: delays.length === 0 ? null : progress(screen, options.progressDelay ?? defaultProgressDelay),
             // What forgets the runtime handed over from Cache Storage, when there was one.
             forget: null
         };

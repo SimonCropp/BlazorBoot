@@ -5,8 +5,8 @@
     const script = document.currentScript;
     const query = new URLSearchParams(location.search);
 
-    // ?slow spreads every download over two seconds (?slow=500 for half a second), its bytes let through a
-    // twentieth at a time, so the loading screen and its percentage can be watched even from localhost. It
+    // ?slow spreads every download over two seconds (?slow=5000 for five), its bytes let through a twentieth
+    // at a time, so the loading screen and its percentage can be watched even from localhost. It
     // wraps fetch, which the package downloads through, rather than giving a loadBootResource of its own:
     // that would be used in place of the package's retrying, hash checking and runtime cache. The response
     // passed on is made from the bytes, so it has no URL, and Chromium does not cache the runtime compiled
@@ -133,6 +133,11 @@
 
     if (query.has('noRuntimeCache')) {
         options.runtimeCache = false;
+    }
+
+    // ?progressDelay=0 has the percentage shown from the start of the downloads.
+    if (query.has('progressDelay')) {
+        options.progressDelay = Number(query.get('progressDelay'));
     }
 
     if (query.has('noRetry')) {
