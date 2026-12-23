@@ -22,7 +22,8 @@
     not start. An app that wants it elsewhere, or worded otherwise, puts its own there, hidden.
 
     boot.js also sets --blazor-boot-progress on .blazor-boot to the percentage downloaded (42%), for a bar
-    of an app's own: width: var(--blazor-boot-progress, 0%).
+    of an app's own: width: var(--blazor-boot-progress, 0%). It is not set until the downloads have taken a
+    second (progressDelay), so not at all when they come from the browser's cache.
 */
 
 .blazor-boot {

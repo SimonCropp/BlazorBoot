@@ -1105,6 +1105,7 @@ public class BootTests(string framework)
     //   - for a runtime the build gave no size for (?noRuntimeSize), which is left out of the count;
     //   - with no integrity hashes (?noIntegrity), where each file is handed over as it streams in;
     //   - without WebCrypto (?noWebCrypto), where the browser checks each hash and a file counts once it is in.
+    // ?progressDelay=0 shows it from the start, rather than once the downloads have taken a second.
     [Test]
     [Arguments("")]
     [Arguments("&runtimeSize=1000")]
@@ -1115,25 +1116,88 @@ public class BootTests(string framework)
     {
         SkipWithoutWebCryptoOnNet11(query);
         var page = await browser!.NewPageAsync();
-        await page.AddInitScriptAsync(
-            """
-            window.progressSeen = [];
-            new MutationObserver(() => {
-                const text = document.querySelector('.blazor-boot-progress')?.textContent;
-                if (text && text !== window.progressSeen.at(-1)) {
-                    window.progressSeen.push(text);
-                }
-            }).observe(document, { childList: true, subtree: true, characterData: true });
-            """);
+        await page.AddInitScriptAsync(recordProgress);
 
-        await page.GotoAsync(Root + "?slow=500" + query);
+        await page.GotoAsync(Root + "?slow=500&progressDelay=0" + query);
 
         await AssertStartedAsync(page);
-        var seen = await page.EvaluateAsync<string[]>("window.progressSeen");
-        var percents = seen.Select(_ => int.Parse(_.TrimEnd('%'))).ToList();
+        var percents = await ProgressSeenAsync(page);
         await Assert.That(percents.Count(_ => _ is > 0 and < 100)).IsGreaterThan(5);
         await Assert.That(percents.SequenceEqual(percents.Order())).IsTrue();
         await Assert.That(percents.Last()).IsEqualTo(100);
+    }
+
+    // By default the percentage waits until the downloads have taken a second. ?slow has them take two, so the
+    // first percentage shown is well on its way.
+    [Test]
+    public async Task ShowsThePercentageOnceTheDownloadsHaveTakenAWhile()
+    {
+        var page = await browser!.NewPageAsync();
+        await page.AddInitScriptAsync(recordProgress);
+
+        await page.GotoAsync(Root + "?slow");
+
+        await AssertStartedAsync(page);
+        var percents = await ProgressSeenAsync(page);
+        await Assert.That(percents.First()).IsBetween(10, 90);
+        await Assert.That(percents.Last()).IsEqualTo(100);
+    }
+
+    // When every file is in before the percentage is due, as they are from the HTTP cache on a repeat visit, it
+    // is never shown, not even as 100% while the runtime starts, and nor is the bar's. The start is held there
+    // here, by holding dotnet.runtime.js until well after the percentage was due. Its line is kept all the same.
+    [Test]
+    public async Task ShowsNoPercentageWhenEveryFileIsInBeforeItIsDue()
+    {
+        var page = await browser!.NewPageAsync();
+        var release = new TaskCompletionSource();
+        await page.RouteAsync(
+            "**/_framework/dotnet.runtime.*.js",
+            async _ =>
+            {
+                await release.Task;
+                await _.ContinueAsync();
+            });
+        await page.AddInitScriptAsync(recordProgress);
+
+        await page.GotoAsync(
+            Root + "?progressDelay=3000",
+            new()
+            {
+                WaitUntil = WaitUntilState.Commit
+            });
+        await WaitForAsync(
+            page,
+            "() => performance.getEntriesByType('resource').some(_ => /\\/dotnet\\.native\\.[^/]*wasm$/.test(_.name) && _.responseEnd > 0)",
+            "The runtime was never downloaded.");
+        await Task.Delay(4000);
+
+        var line = await page.TextContentAsync(".blazor-boot-progress");
+        await Assert.That(line).IsEqualTo("\u00a0");
+        var bar = await page.EvaluateAsync<string>("document.querySelector('.blazor-boot').style.getPropertyValue('--blazor-boot-progress')");
+        await Assert.That(bar).IsEqualTo("");
+        release.SetResult();
+        await AssertStartedAsync(page);
+        var percents = await ProgressSeenAsync(page);
+        await Assert.That(percents.Count).IsEqualTo(0);
+    }
+
+    // An init script that notes each percentage the loading screen shows.
+    const string recordProgress = """
+                                  window.progressSeen = [];
+                                  new MutationObserver(() => {
+                                      const text = document.querySelector('.blazor-boot-progress')?.textContent.trim();
+                                      if (text && text !== window.progressSeen.at(-1)) {
+                                          window.progressSeen.push(text);
+                                      }
+                                  }).observe(document, { childList: true, subtree: true, characterData: true });
+                                  """;
+
+    // The percentages noted, in the order shown.
+    static async Task<List<int>> ProgressSeenAsync(IPage page)
+    {
+        var seen = await page.EvaluateAsync<string[]>("window.progressSeen");
+        return seen.Select(_ => int.Parse(_.TrimEnd('%'))).ToList();
     }
 
     // A file that does not match its integrity hash is refused, whether boot.js checks the hash, to count the
