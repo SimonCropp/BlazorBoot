@@ -539,16 +539,44 @@
         return error;
     }
 
+    // An address's query string and fragment, up to the position a stack trace gives after it: a line and
+    // column, or a WebAssembly function and offset.
+    const addressQuery = /[?#].*?(?=(?::(?:\d+|wasm-function\[\d+\]|0x[\da-f]+))*$)/i;
+
+    // A text without the address of the site the app is on, which a stack trace has in every frame: an app on
+    // an internal server, say, would have it named in a public issue. An address in the app is given from the
+    // app's base path (./_framework/dotnet.js:3:27), and one elsewhere on the site by its file name alone
+    // (.../site.js:1:2). Neither keeps a query string. An address on another site is left as it is.
+    function withoutSite(text) {
+        const base = new URL('.', document.baseURI);
+        const origin = base.origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        // Not the start of another site's (https://app.example.com for https://app.example), and up to the
+        // end of the address. A bracket or a quote can be part of one, so it ends the address only when
+        // nothing but punctuation follows it, up to a space or the end of the text.
+        const addresses = new RegExp(
+            `${origin}(?![\\w-]|[.:][\\w-])((?:[/?#](?:[^\\s)'"<>]|[)'](?![\\])}'".,;:!?]*(?:\\s|$)))*)?)`,
+            'gi');
+        return text.replace(addresses, (address, rest) => {
+            const path = rest.replace(addressQuery, '') || '/';
+            if (path.startsWith(base.pathname)) {
+                return `./${path.slice(base.pathname.length)}`;
+            }
+
+            return `.../${path.slice(path.lastIndexOf('/') + 1)}`;
+        });
+    }
+
     // GitHub turns away a link much longer than this, which a deep stack trace makes one.
     const longestUrl = 7500;
 
     // A new issue on a GitHub repository ('owner/name', or a URL, for GitHub Enterprise), its title and body
-    // filled in. Where the link would be too long, the details are cut short from their end, the frames
-    // furthest from what threw, and say so.
+    // filled in, without the site's address. Where the link would be too long, the details are cut short from
+    // their end, the frames furthest from what threw, and say so.
     function gitHubIssue(repo, failure) {
         const url = new URL(repo, 'https://github.com/');
         const path = url.pathname.replace(/\/$/, '').replace(/\.git$/, '');
-        const title = `${failure.name} could not start: ${failure.message.split('\n')[0]}`.slice(0, 200);
+        const message = withoutSite(failure.message.split('\n')[0]);
+        const title = `${failure.name} could not start: ${message}`.slice(0, 200);
         const build = details => {
             const body = [
                 ` * App: ${failure.name}`,
@@ -564,8 +592,8 @@
             return `${url.origin}${path}/issues/new?${new URLSearchParams({ title, body })}`;
         };
 
-        let link = build(failure.details);
-        let details = failure.details;
+        let details = withoutSite(failure.details);
+        let link = build(details);
         while (link.length > longestUrl && details.length > 0) {
             const cut = Math.max(Math.floor((link.length - longestUrl) / 3), 1);
             details = details.slice(0, -cut);
