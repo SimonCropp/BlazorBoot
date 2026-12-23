@@ -692,9 +692,50 @@ public class BootTests(string framework)
         var body = link.Query["body"];
         await Assert.That(body).StartsWith($" * App: Sample\n * Version: {version}\n * Browser: {userAgent}\n * Error:\n```\n");
         await Assert.That(body).Contains(details);
+        await Assert.That(body).DoesNotContain(new Uri(Root).Authority);
         await Assert.That(body).EndsWith("\n```");
         var target = await page.GetAttributeAsync(".blazor-boot-report", "target");
         await Assert.That(target).IsEqualTo("_blank");
+    }
+
+    // The issue does not say where the app is: each address on its site is given from the app's base path, or
+    // by its file name alone when it is elsewhere on the site, and without its query string. An address on
+    // another site is kept, one that begins the same included. The base path has a bracket and a quote in it,
+    // as the name of a SharePoint site can.
+    [Test]
+    [Arguments("{origin}/team(a)'s/app/_framework/dotnet.js:3:27", "./_framework/dotnet.js:3:27")]
+    [Arguments("{origin}/team(a)'s/app/copy(1).js:3:27", "./copy(1).js:3:27")]
+    [Arguments("{origin}/team(a)'s/app/_framework/dotnet.native.wasm:wasm-function[80]:0x21f", "./_framework/dotnet.native.wasm:wasm-function[80]:0x21f")]
+    [Arguments("{origin}/team(a)'s/app/?code=secret:62:45", "./:62:45")]
+    [Arguments("{origin}/team(a)'s/app/a.wasm?code=secret:wasm-function[80]:0x21f", "./a.wasm:wasm-function[80]:0x21f")]
+    [Arguments("{origin}/team(a)'s/secret/site.js?code=secret#secret:1:2", ".../site.js:1:2")]
+    [Arguments("{origin}?code=secret", ".../")]
+    [Arguments("{origin}", ".../")]
+    [Arguments("{origin}0/other.js:1:2", "{origin}0/other.js:1:2")]
+    [Arguments("https://cdn.example/_framework/dotnet.js?v=1:3:27", "https://cdn.example/_framework/dotnet.js?v=1:3:27")]
+    public async Task LeavesTheSiteOutOfTheIssue(string address, string reported)
+    {
+        var origin = Root.TrimEnd('/');
+        address = address.Replace("{origin}", origin);
+        reported = reported.Replace("{origin}", origin);
+        var page = await browser!.NewPageAsync();
+        await page.AddInitScriptAsync($"window.failingAddress = {JsonSerializer.Serialize(address)};");
+        await page.RouteAsync(
+            "**/_framework/blazor.webassembly*.js",
+            _ => _.FulfillAsync(
+                new()
+                {
+                    ContentType = "text/javascript",
+                    Body = "window.Blazor = { start() { document.querySelector('base').href = \"/team(a)'s/app/\"; const error = new Error(`Could not load '${failingAddress}'.`); error.stack = `Error: ${error.message}\\n    at start (${failingAddress})\\n    at ${failingAddress}`; throw error; } };"
+                }));
+
+        await page.GotoAsync(Root + "?gitHubRepo=SimonCropp/BlazorBoot");
+
+        var link = await ReportLinkAsync(page);
+        await Assert.That(link.Query["title"]).IsEqualTo($"Sample could not start: Could not load '{reported}'.");
+        await Assert.That(link.Query["body"]).EndsWith($"\n```\nError: Could not load '{reported}'.\n    at start ({reported})\n    at {reported}\n```");
+        var shown = await page.TextContentAsync(".blazor-boot-error");
+        await Assert.That(shown).IsEqualTo($"Could not load '{address}'.");
     }
 
     // GitHub turns away a link that is too long, so a deep stack trace is cut short from its end, and says so.

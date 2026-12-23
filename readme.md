@@ -125,7 +125,7 @@ Off by default. With `gitHubRepo`, the loading screen has a link once the app co
 BlazorBoot.start({ name: 'MyApp', gitHubRepo: 'owner/myapp' });
 ```
 
-The issue is filled in with the app's name and version, the browser's user agent, and the error with its stack trace, cut short where the link would be too long for GitHub. Nothing is filed until the reader submits it, but following the link sends those details to GitHub. The page's address is left out, as it can hold what is not for a public issue.
+The issue is filled in with the app's name and version, the browser's user agent, and the error with its stack trace, cut short where the link would be too long for GitHub. Nothing is filed until the reader submits it, but following the link sends those details to GitHub. The site's address is left out, as an app on an internal server would have it named in a public issue: an address in the error is given from the app's base path (`./_framework/dotnet.js`), or by its file name alone when it is elsewhere on the site, and without its query string.
 
 For anywhere else, `reportUrl` is the URL to link to, or a function that makes one from the failure:
 
@@ -141,7 +141,7 @@ BlazorBoot.start({
 | `name`, `version` | The app's, as on the loading screen. |
 | `browser` | The browser's user agent. |
 | `message` | The error, as on the loading screen. |
-| `details` | The error with its stack trace. What a component throws has .NET's. What `Main` throws has only the browser's, as .NET hands it over without its own. |
+| `details` | The error with its stack trace. What a component throws has .NET's. What `Main` throws has only the browser's, as .NET hands it over without its own. Its addresses are whole, the site's own included, where a GitHub issue leaves that out. |
 
 A function that returns `null` gives that failure no link. `reportUrl` is used ahead of `gitHubRepo`. A browser with WebAssembly turned off gets no link from either, as there is nothing in the app to put right.
 
