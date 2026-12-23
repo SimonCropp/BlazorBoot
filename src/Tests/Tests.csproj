@@ -39,7 +39,9 @@
        The NuGet cache may hold a package of the same version from nuget.org, so the package is restored into a
        folder of its own, from a config that takes BlazorBoot from nugets\ only, and everything else from the
        cache, which this build's restore has filled. BlazorBoot is removed from that folder first, so each
-       build gets its own package. Restored and published by a dotnet of its own, for a restore of its own. -->
+       build gets its own package. Restored and published by a dotnet of its own, for a restore of its own,
+       which is given this build's version: a release takes that from its tag (build.yml), not from
+       Directory.Build.props, and PackageConsumer references the package of that version exactly. -->
   <PropertyGroup>
     <!-- Where BlazorBoot's build packs it (ProjectDefaults' PackageOutputPath), and CI uploads it from. -->
     <PackageConsumerPackageSource>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'nugets'))</PackageConsumerPackageSource>
@@ -77,8 +79,8 @@
                       Overwrite="true"
                       WriteOnlyWhenDifferent="true" />
     <RemoveDir Directories="$(PackageConsumerPublishDir);$([MSBuild]::NormalizePath('$(PackageConsumerPackagesDir)', 'blazorboot'))" />
-    <Exec Command="&quot;$(PackageConsumerDotnet)&quot; restore &quot;$(PackageConsumerProject)&quot; --configfile &quot;$(PackageConsumerNuGetConfig)&quot; --packages &quot;$(PackageConsumerPackagesDir)&quot; --force --nologo" />
-    <Exec Command="&quot;$(PackageConsumerDotnet)&quot; publish &quot;$(PackageConsumerProject)&quot; --no-restore --configuration $(Configuration) --framework %(SampleFramework.Identity) --output &quot;$(PackageConsumerPublishDir)%(SampleFramework.Identity)&quot; --nologo" />
+    <Exec Command="&quot;$(PackageConsumerDotnet)&quot; restore &quot;$(PackageConsumerProject)&quot; --configfile &quot;$(PackageConsumerNuGetConfig)&quot; --packages &quot;$(PackageConsumerPackagesDir)&quot; --force --nologo &quot;-p:Version=$(Version)&quot;" />
+    <Exec Command="&quot;$(PackageConsumerDotnet)&quot; publish &quot;$(PackageConsumerProject)&quot; --no-restore --configuration $(Configuration) --framework %(SampleFramework.Identity) --output &quot;$(PackageConsumerPublishDir)%(SampleFramework.Identity)&quot; --nologo &quot;-p:Version=$(Version)&quot;" />
   </Target>
 
 </Project>
