@@ -13,10 +13,13 @@
     Its colours are custom properties, each with a fallback, so an app themes it (dark mode included) by
     setting them rather than overriding these rules:
 
-        --blazor-boot-accent   the spinner, the message and the percentage
+        --blazor-boot-accent   the spinner, the message, the percentage and the report link
         --blazor-boot-track    the spinner's track
         --blazor-boot-muted    the version
         --blazor-boot-text     the error
+
+    With gitHubRepo or reportUrl, boot.js adds an <a class="blazor-boot-report"> at the end once the app could
+    not start. An app that wants it elsewhere, or worded otherwise, puts its own there, hidden.
 
     boot.js also sets --blazor-boot-progress on .blazor-boot to the percentage downloaded (42%), for a bar
     of an app's own: width: var(--blazor-boot-progress, 0%).
@@ -86,6 +89,23 @@
     overflow-wrap: anywhere;
     text-align: center;
     user-select: text;
+}
+
+.blazor-boot-report {
+    margin-top: 1rem;
+    padding: 0.4rem 1rem;
+    border: 1px solid currentColor;
+    border-radius: 4px;
+    color: var(--blazor-boot-accent, #2b579a);
+    text-decoration: none;
+}
+
+.blazor-boot-report:hover {
+    text-decoration: underline;
+}
+
+.blazor-boot-report[hidden] {
+    display: none;
 }
 
 .blazor-boot-failed .blazor-boot-spinner {

@@ -120,6 +120,7 @@
     const options = {
         name: 'Sample',
         onFailure: reason => {
+            window.bootFailures = (window.bootFailures ?? 0) + 1;
             window.bootFailure = String(reason?.message ?? reason);
             if (query.has('throwingOnFailure')) {
                 throw new Error('onFailure threw.');
@@ -179,6 +180,41 @@
 
     if (query.has('noLoading')) {
         options.loading = null;
+    }
+
+    // ?gitHubRepo=owner/name has a failure link to a new issue there. ?reportUrl=https://... has it link there
+    // instead, and ?reportFunction to what a function makes of the failure: nowhere with ?reportFunction=null,
+    // and with ?reportFunction=throw it throws.
+    if (query.has('gitHubRepo')) {
+        options.gitHubRepo = query.get('gitHubRepo');
+    }
+
+    if (query.has('reportUrl')) {
+        options.reportUrl = query.get('reportUrl');
+    }
+
+    if (query.has('reportFunction')) {
+        options.reportUrl = failure => {
+            window.reported = failure;
+            if (query.get('reportFunction') === 'throw') {
+                throw new Error('reportUrl threw.');
+            }
+
+            if (query.get('reportFunction') === 'null') {
+                return null;
+            }
+
+            return `https://example.test/report?${new URLSearchParams({ message: failure.message })}`;
+        };
+    }
+
+    // ?ownReport puts a report link of the sample's own on the loading screen, above the message.
+    if (query.has('ownReport')) {
+        const link = document.createElement('a');
+        link.className = 'blazor-boot-report';
+        link.textContent = 'Tell us';
+        link.hidden = true;
+        document.querySelector('.blazor-boot').prepend(link);
     }
 
     // ?noName leaves the sample unnamed.

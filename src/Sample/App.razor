@@ -20,4 +20,22 @@ else
 
     // Carried over to the other page, so ?slow holds there too.
     string Query => new Uri(Navigation.Uri).Query;
+
+    // ?throwInRender has the root component throw before it has rendered anything.
+    protected override void OnInitialized()
+    {
+        if (Query.Contains("throwInRender"))
+        {
+            throw new InvalidOperationException("Broke in App.");
+        }
+    }
+
+    // ?throwOnceRendered has it throw once it is on the page, when the start is over.
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender && Query.Contains("throwOnceRendered"))
+        {
+            throw new InvalidOperationException("Broke once rendered.");
+        }
+    }
 }

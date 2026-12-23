@@ -19,13 +19,18 @@
 //                   app's own when the build says the runtime is 25 MiB or more, as one compiled ahead of
 //                   time can be. A named cache can hold the app's own entries too: only the app's earlier
 //                   runtimes are removed from it.
-//     onFailure     Called with the reason when the app cannot start.
+//     onFailure     Called with the reason when the app cannot start, or its own code throws before it renders.
+//     gitHubRepo    The app's GitHub repository, as 'owner/name' or a URL: a failure then has a link on the
+//                   loading screen that opens a new issue there, filled in with what went wrong. Default none.
+//     reportUrl     Where the link goes instead: a URL, or a function given the failure ({ name, version,
+//                   browser, message, details }) that returns one, or null for no link. Default none.
 //     startOptions  Passed on to Blazor.start, at its top level or under webAssembly. A loadBootResource
 //                   of its own (under webAssembly, or else at the top level) is asked first, and whatever it
 //                   returns other than null is used.
 //
 // start returns a promise of true once the app has started, or false when it could not. It never rejects or
-// throws, even should onFailure.
+// throws, even should onFailure. An app whose own code then throws before it renders has started, so start has
+// resolved true, and onFailure hears of it.
 (() => {
     const defaultDelays = [250, 1000, 3000];
     const sha256 = /^sha256-[A-Za-z0-9+/]{43}=$/;
@@ -50,6 +55,9 @@
     // target writes), and the settings the runtime's own downloads follow.
     let config;
 
+    // What to tell of an error of the app's own before it renders, once start is called.
+    let appFailing;
+
     const sizeOf = name => config?.extensions?.blazorBoot?.[name];
 
     const pause = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
@@ -60,6 +68,30 @@
         } catch {
             return 'Unknown error';
         }
+    }
+
+    // Everything an error says of itself, its stack included, for a report. Chromium's stack begins with the
+    // message, and the other browsers' has the frames alone.
+    function detailsOf(reason) {
+        const message = describe(reason);
+        try {
+            const stack = String(reason?.stack ?? '');
+            if (stack.includes(message)) {
+                return stack;
+            }
+
+            return `${message}\n${stack}`.trim();
+        } catch {
+            return message;
+        }
+    }
+
+    // Reports an error of the app's own code (its onFailure, say) as uncaught, as it would be without
+    // BlazorBoot.
+    function uncaught(error) {
+        setTimeout(() => {
+            throw error;
+        });
     }
 
     // Whether an error is one of WebAssembly's own kinds (CompileError, say), with WebAssembly perhaps off.
@@ -435,6 +467,150 @@
         }
     }
 
+    // Blazor.start resolves as the app's Main begins, so an app that throws before it renders has started as far
+    // as that goes, and its loading screen would spin on. Blazor only logs the error, and shows the page's
+    // #blazor-error-ui, if it has one. So Main is watched here for what it throws, by wrapping the runtime's
+    // runMain, which Blazor calls it through. BlazorBoot.lib.module.js hands the runtime over once it is ready.
+    function watchApp(runtime) {
+        const runMain = runtime?.runMain;
+        if (typeof runMain !== 'function') {
+            return;
+        }
+
+        runtime.runMain = async (...args) => {
+            watchCriticalErrors();
+            try {
+                return await runMain.apply(runtime, args);
+            } catch (error) {
+                appFailing?.(mainError(error), true);
+                throw error;
+            }
+        };
+    }
+
+    // What Main throws comes wrapped in an AggregateException, whose own message says nothing, and in a trimmed
+    // app is only the name of one. So the message is that of the exception inside, when there is just the one.
+    // The wrapper was never thrown, so .NET gives no stack trace of its own here, only the browser's.
+    function mainError(error) {
+        const wrapped = /^(?:AggregateException_ctor_DefaultMessage|One or more errors occurred\.) \((.*)\)$/s;
+        const inner = wrapped.exec(describe(error))?.[1];
+        if (!inner || inner.includes(') (')) {
+            return error;
+        }
+
+        const unwrapped = new Error(inner, { cause: error });
+        unwrapped.stack = detailsOf(error);
+        return unwrapped;
+    }
+
+    // What a component throws as it renders does not reach Main: the renderer logs it as critical, which Blazor
+    // takes as an unhandled error. This is Blazor's own function, in .NET 10 and 11, not a documented API:
+    // should a later Blazor change it, such an error is only in the console, as without BlazorBoot. Blazor
+    // sets it once the runtime is ready, so it is wrapped as Main is about to run.
+    function watchCriticalErrors() {
+        const internal = globalThis.Blazor?._internal;
+        const critical = internal?.dotNetCriticalError;
+        if (typeof critical !== 'function') {
+            return;
+        }
+
+        internal.dotNetCriticalError = (...args) => {
+            appFailing?.(criticalError(args[0]), false);
+            return critical.apply(internal, args);
+        };
+    }
+
+    // A critical log entry, as an error: without the log's own first line ("crit: category[id]"), its lines up to
+    // the .NET stack trace as the message, and all of them as the stack.
+    function criticalError(entry) {
+        const text = String(entry ?? '').replace(/^crit: .*\n/, '');
+        const lines = text.split('\n').map(line => line.trim());
+        const frames = lines.findIndex(line => line.startsWith('at '));
+        let shown = lines;
+        if (frames > 0) {
+            shown = lines.slice(0, frames);
+        }
+
+        const error = new Error(shown.join('\n').trim());
+        error.stack = lines.join('\n').trim();
+        return error;
+    }
+
+    // GitHub turns away a link much longer than this, which a deep stack trace makes one.
+    const longestUrl = 7500;
+
+    // A new issue on a GitHub repository ('owner/name', or a URL, for GitHub Enterprise), its title and body
+    // filled in. Where the link would be too long, the details are cut short from their end, the frames
+    // furthest from what threw, and say so.
+    function gitHubIssue(repo, failure) {
+        const url = new URL(repo, 'https://github.com/');
+        const path = url.pathname.replace(/\/$/, '').replace(/\.git$/, '');
+        const title = `${failure.name} could not start: ${failure.message.split('\n')[0]}`.slice(0, 200);
+        const build = details => {
+            const body = [
+                ` * App: ${failure.name}`,
+                ` * Version: ${failure.version}`,
+                ` * Browser: ${failure.browser}`,
+                ' * Error:',
+                '```',
+                details,
+                '```'
+            ].join('\n');
+            // URLSearchParams encodes any text, where encodeURIComponent throws on half a surrogate pair,
+            // which cutting text short can leave.
+            return `${url.origin}${path}/issues/new?${new URLSearchParams({ title, body })}`;
+        };
+
+        let link = build(failure.details);
+        let details = failure.details;
+        while (link.length > longestUrl && details.length > 0) {
+            const cut = Math.max(Math.floor((link.length - longestUrl) / 3), 1);
+            details = details.slice(0, -cut);
+            link = build(`${details}\n… cut short, the whole of it being too long for a link.`);
+        }
+
+        return link;
+    }
+
+    // Where a failure's link goes: reportUrl's, or else a new issue on gitHubRepo, or null for no link.
+    function reportUrl(options, failure) {
+        if (typeof options.reportUrl === 'function') {
+            return options.reportUrl(failure);
+        }
+
+        if (options.reportUrl) {
+            return options.reportUrl;
+        }
+
+        if (options.gitHubRepo) {
+            return gitHubIssue(options.gitHubRepo, failure);
+        }
+
+        return null;
+    }
+
+    // Shows the link on the loading screen: its own .blazor-boot-report, or one added at its end. A link, not
+    // a script opening a window, so nothing blocks it, and where it goes can be seen first.
+    function showReport(screen, options, failure) {
+        const url = reportUrl(options, failure);
+        if (!url) {
+            return;
+        }
+
+        let link = screen.querySelector('.blazor-boot-report');
+        if (!link) {
+            link = document.createElement('a');
+            link.className = 'blazor-boot-report';
+            link.textContent = 'Report this error';
+            screen.append(link);
+        }
+
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.hidden = false;
+    }
+
     function loadingScreen(loading) {
         if (loading === null) {
             return null;
@@ -522,10 +698,19 @@
             forget: null
         };
 
-        const version = screen?.querySelector('.blazor-boot-version');
-        if (version) {
-            version.textContent = options.version ?? globalThis.blazorBootVersion ?? '';
+        const version = options.version ?? globalThis.blazorBootVersion ?? '';
+        const versionElement = screen?.querySelector('.blazor-boot-version');
+        if (versionElement) {
+            versionElement.textContent = version;
         }
+
+        // Whether the loading screen is still up. The app rendering takes it off the page, or its content when
+        // the loading screen given is the app's root element, and one outside the root is the app's to hide.
+        const content = screen?.firstElementChild;
+        const loading = () =>
+            Boolean(screen?.isConnected) &&
+            (!content || content.isConnected) &&
+            screen.getClientRects().length > 0;
 
         // What goes wrong while the app starts is shown, as it happens: a failure is otherwise only in the
         // console, which a phone does not show, and the spinner turns on. Once the app has rendered, the
@@ -554,8 +739,42 @@
         let quiet;
         let brokenRuntime = false;
 
-        // Once the start is over, an error is the app's own, for its own error UI. start settles before
-        // onFailure is called, so an onFailure that throws does not keep it from settling.
+        // Whether a failure has been taken as the reason the app could not start: there is one at most.
+        let failed = false;
+        // Whether a report of the failure is any use: not when there is nothing in the app to put right.
+        let reportable = true;
+
+        // Shows the failure, with the link to report it, and tells onFailure. Whatever the app's own code
+        // throws here is reported as uncaught, and stops nothing else.
+        const tell = reason => {
+            show(reason);
+            if (screen?.isConnected && reportable) {
+                try {
+                    showReport(
+                        screen,
+                        options,
+                        {
+                            name,
+                            version,
+                            browser: navigator.userAgent,
+                            message: describe(reason),
+                            details: detailsOf(reason)
+                        });
+                } catch (error) {
+                    uncaught(error);
+                }
+            }
+
+            try {
+                options.onFailure?.(reason);
+            } catch (error) {
+                uncaught(error);
+            }
+        };
+
+        // Once the start is over, an error is the app's own: until it renders, appFailing's below, and then for
+        // its own error UI. start settles before onFailure is called, so an onFailure that throws does not
+        // keep it from settling.
         const finish = started => {
             if (settled) {
                 return;
@@ -570,19 +789,31 @@
                 return;
             }
 
-            show(last);
+            failed = true;
             if (brokenRuntime) {
                 boot.forget?.();
             }
 
-            try {
-                options.onFailure?.(last);
-            } catch (error) {
-                // The app's own error, reported as uncaught, as it would be without BlazorBoot.
-                setTimeout(() => {
-                    throw error;
-                });
+            tell(last);
+        };
+
+        // An error of the app's own, from Main or a component rendering, with the loading screen still up. The
+        // first is the reason, as what follows it is often its doing. onFailure hears of it only if the screen
+        // is still up a moment later, as an app can render all the same (a component beside the root one broke,
+        // say). With no loading screen there is no telling whether the app has rendered, so only what Main
+        // throws counts: Main runs for as long as the app does.
+        appFailing = (reason, inMain) => {
+            if (failed || !(loading() || (inMain && !screen))) {
+                return;
             }
+
+            failed = true;
+            show(reason);
+            setTimeout(() => {
+                if (!screen || loading()) {
+                    tell(reason);
+                }
+            }, 500);
         };
 
         // When a file cannot be downloaded, Blazor.start never settles: the failure arrives only as unhandled
@@ -625,6 +856,7 @@
         }
 
         if (typeof WebAssembly !== 'object') {
+            reportable = false;
             fail(new Error(`This browser has WebAssembly turned off, and ${name} runs on it. On an iPhone or iPad, Lockdown Mode turns it off.`));
             return outcome;
         }
@@ -644,12 +876,14 @@
         return outcome;
     }
 
-    // configLoaded is BlazorBoot.lib.module.js's, not the app's: the runtime's config, once it is read.
+    // configLoaded and runtimeReady are BlazorBoot.lib.module.js's, not the app's: the runtime's config, once it
+    // is read, and the runtime itself, once it is ready to run the app.
     globalThis.BlazorBoot = {
         start,
         configLoaded: loaded => {
             config = loaded;
             assets = undefined;
-        }
+        },
+        runtimeReady: watchApp
     };
 })();

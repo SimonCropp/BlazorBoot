@@ -5,7 +5,7 @@
 Starts a Blazor WebAssembly app reliably, the same way in every app. Where the `blazorwasm` template's `index.html` leaves `blazor.webassembly.js` to start the app itself, BlazorBoot:
 
  * **Retries a framework download that fails.** A dropped connection, or a host swapping files mid-deploy (GitHub Pages does), otherwise stops the whole start until the reader reloads. The .NET runtime retries a download itself, but only twice within about 100ms; BlazorBoot tries again after 250ms, 1s and 3s.
- * **Says why the app could not start**, on its loading screen. A failure is otherwise only in the browser's console, which a phone does not show, and the spinner spins on. That includes a browser with WebAssembly turned off (Lockdown Mode on an iPhone or iPad), and `blazor.webassembly.js` itself not loading.
+ * **Says why the app could not start**, on its loading screen. A failure is otherwise only in the browser's console, which a phone does not show, and the spinner spins on. That includes a browser with WebAssembly turned off (Lockdown Mode on an iPhone or iPad), `blazor.webassembly.js` itself not loading, and the app's own code throwing before it renders. Optionally, a link there reports the failure, as a new GitHub issue say.
  * **Shows which build is loading** (`v1.2.3+abc1234`) before .NET is running, so a page the browser kept from an earlier deploy is plain to see.
  * **Shows the percentage downloaded**, by bytes, optionally. Blazor's own percentage counts files, so a 14MB runtime compiled ahead of time counts the same as a 5KB assembly, and the count sits at about 97% for most of the wait.
  * **Keeps a large runtime in Cache Storage.** A runtime compiled ahead of time can be tens of MB, more than a browser's HTTP cache keeps in one entry, so it is otherwise downloaded on every visit. BlazorBoot keeps one of 25 MiB or more there by itself, from its size in the build.
@@ -106,10 +106,49 @@ All optional.
 | `loading` | `'.blazor-boot'` | The loading screen, as an element or a selector. `null` for none. |
 | `retryDelays` | `[250, 1000, 3000]` | The pauses, in milliseconds, before a failed download is tried again. `[]` leaves downloads to the runtime. |
 | `runtimeCache` | by size | Whether to keep the runtime (`dotnet.native.*.wasm`) in Cache Storage: the name of the cache to keep it in, `true` for one of the app's own, or `false` for none. When not given, a runtime of 25 MiB or more is kept, in the app's own. |
-| `onFailure` | none | Called with the reason when the app cannot start. |
+| `onFailure` | none | Called with the reason when the app cannot start, or its own code throws before it renders. |
+| `gitHubRepo` | none | The app's GitHub repository, as `'owner/name'` or a URL. A failure then has a link that opens a new issue there (see [Reporting a failure](#reporting-a-failure)). |
+| `reportUrl` | none | Where that link goes instead: a URL, or a function given the failure that returns one. |
 | `startOptions` | none | Passed on to `Blazor.start`, at its top level or under `webAssembly`. A `loadBootResource` of its own (under `webAssembly`, or else at the top level) is asked first, and whatever it returns other than `null` is used. |
 
 `start` returns a promise of `true` once the app has started, or `false` when it could not. It never rejects or throws, even when `onFailure` throws: that is reported as an uncaught error, as it would be without BlazorBoot.
+
+An app whose own code throws before it renders, in `Main` or as its root component initializes, has started as far as `Blazor.start` goes, so `start` has resolved `true`. The loading screen, still up, shows the error all the same, and `onFailure` hears of it.
+
+
+### Reporting a failure
+
+Off by default. With `gitHubRepo`, the loading screen has a link once the app could not start, which opens a new issue on that repository in a new tab:
+
+```js
+BlazorBoot.start({ name: 'MyApp', gitHubRepo: 'owner/myapp' });
+```
+
+The issue is filled in with the app's name and version, the browser's user agent, and the error with its stack trace, cut short where the link would be too long for GitHub. Nothing is filed until the reader submits it, but following the link sends those details to GitHub. The page's address is left out, as it can hold what is not for a public issue.
+
+For anywhere else, `reportUrl` is the URL to link to, or a function that makes one from the failure:
+
+```js
+BlazorBoot.start({
+    name: 'MyApp',
+    reportUrl: failure => `mailto:support@example.com?subject=${encodeURIComponent(failure.message)}`
+});
+```
+
+| `failure` | |
+| --- | --- |
+| `name`, `version` | The app's, as on the loading screen. |
+| `browser` | The browser's user agent. |
+| `message` | The error, as on the loading screen. |
+| `details` | The error with its stack trace. What a component throws has .NET's. What `Main` throws has only the browser's, as .NET hands it over without its own. |
+
+A function that returns `null` gives that failure no link. `reportUrl` is used ahead of `gitHubRepo`. A browser with WebAssembly turned off gets no link from either, as there is nothing in the app to put right.
+
+The link, "Report this error", is added at the end of the loading screen. To place or word it otherwise, put one there, hidden, and it is used instead:
+
+```html
+<a class="blazor-boot-report" hidden>Tell us about it</a>
+```
 
 
 ### The runtime cache
@@ -173,7 +212,7 @@ Blazor imports `BlazorBoot.lib.module.js` too, as a library initializer, which i
 
 ```css
 :root {
-    --blazor-boot-accent: #2b579a; /* the spinner, the message and the percentage */
+    --blazor-boot-accent: #2b579a; /* the spinner, the message, the percentage and the report link */
     --blazor-boot-track: #dee2e6;  /* the spinner's track */
     --blazor-boot-muted: #6c757d;  /* the version */
     --blazor-boot-text: inherit;   /* the error */
@@ -196,6 +235,9 @@ flowchart TD
     quiet["Show the error, and wait for 500ms without another"]
     started(["Started: stop listening, resolve true"])
     failed(["Could not start: show the last error, call onFailure, resolve false"])
+    app{"The app's own code throws before it renders?"}
+    appFailed(["Show the error, call onFailure"])
+    rendered(["The app replaces the loading screen"])
 
     start --> version --> listen --> wasm
     wasm -->|"no"| failed
@@ -208,9 +250,14 @@ flowchart TD
     quiet -->|"another error"| quiet
     quiet -->|"Blazor.start resolves first"| started
     quiet -->|"500ms pass"| failed
+    started --> app
+    app -->|"yes"| appFailed
+    app -->|"no"| rendered
 ```
 
-The wait is there because when a file cannot be downloaded, `Blazor.start` never settles. The failure arrives only as unhandled rejections, one per step that gave up, the last being Blazor's own "Failed to start platform. Reason: ...". So an uncaught error while the app starts is taken as the start failing once the errors have stopped, and the last of them, the most specific, is the reason shown and handed to `onFailure`. Once the app has started, errors are the app's own again, for Blazor's error UI.
+The wait is there because when a file cannot be downloaded, `Blazor.start` never settles. The failure arrives only as unhandled rejections, one per step that gave up, the last being Blazor's own "Failed to start platform. Reason: ...". So an uncaught error while the app starts is taken as the start failing once the errors have stopped, and the last of them, the most specific, is the reason shown and handed to `onFailure`. Once the app has rendered, errors are the app's own again, for Blazor's error UI.
+
+Between the two, `Blazor.start` has resolved, as it does not wait for the app's `Main`, and the loading screen is still up. Blazor only logs what the app throws then, and shows the page's `#blazor-error-ui`, if it has one. So BlazorBoot wraps two functions: the runtime's `runMain`, for what `Main` throws, and Blazor's own for a critical log entry, which is where a component that throws as it renders ends up. The second is not a documented API: should a later Blazor change it, such an error is only in the console, as without BlazorBoot. The error is shown at once, and `onFailure` hears of it if the loading screen is still up 500ms later, as an app can render all the same (a component beside the root one broke, say). A loading screen outside the app's root element counts as up until it is removed or hidden with `display: none`. With no loading screen, only what `Main` throws counts.
 
 Only the start's own errors count: those from Blazor's and the runtime's scripts (under `_framework/`) and BlazorBoot's, by the script an error was thrown in or the stack of what a promise was rejected with, and WebAssembly's compile, link and runtime errors, which name no script. An error from any other script while the app starts (an analytics script failing, say, during a long download) is the page's own: it is not shown, and the start goes on.
 

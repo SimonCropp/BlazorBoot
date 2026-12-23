@@ -582,6 +582,233 @@ public class BootTests(string framework)
         await thrown.Task.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
+    // An app whose own code throws before it renders, in Main or as its root component initializes, has started
+    // as far as Blazor.start goes, so start resolves true. The loading screen says why all the same, rather than
+    // spinning on, and onFailure hears of it, once. The same with the app's root element as the loading screen.
+    [Test]
+    [Arguments("?throwInMain", ".blazor-boot", "Broke in Main.")]
+    [Arguments("?throwInRender", ".blazor-boot", "Unhandled exception rendering component: Broke in App.\nSystem.InvalidOperationException: Broke in App.")]
+    [Arguments("?throwInMain&loading=%23app", "#app", "Broke in Main.")]
+    public async Task ShowsWhatTheAppThrowsBeforeItRenders(string query, string screen, string error)
+    {
+        var page = await browser!.NewPageAsync();
+
+        await page.GotoAsync(Root + query);
+
+        await Assert.That(await OutcomeAsync(page)).IsTrue();
+        await AssertAppFailedAsync(page, screen);
+        var shown = await page.TextContentAsync(".blazor-boot-error");
+        await Assert.That(shown).IsEqualTo(error);
+        var failure = await page.EvaluateAsync<string?>("window.bootFailure");
+        await Assert.That(failure).IsEqualTo(shown);
+        await Task.Delay(1000);
+        var failures = await page.EvaluateAsync<int>("window.bootFailures");
+        await Assert.That(failures).IsEqualTo(1);
+    }
+
+    // With no loading screen, onFailure still hears of what Main throws.
+    [Test]
+    public async Task WithoutALoadingScreen_OnFailureHearsWhatMainThrows()
+    {
+        var page = await browser!.NewPageAsync();
+
+        await page.GotoAsync(Root + "?throwInMain&noLoading");
+
+        await Assert.That(await OutcomeAsync(page)).IsTrue();
+        await WaitForAsync(page, "() => window.bootFailure !== undefined", "onFailure was never called.");
+        var failure = await page.EvaluateAsync<string?>("window.bootFailure");
+        await Assert.That(failure).IsEqualTo("Broke in Main.");
+    }
+
+    // Once the app has rendered, what it throws is for its own error UI: onFailure does not hear of it, whether
+    // the loading screen was inside the app's root element, was the root element, or there was none.
+    [Test]
+    [Arguments("")]
+    [Arguments("&loading=%23app")]
+    [Arguments("&noLoading")]
+    public async Task LeavesWhatTheAppThrowsOnceRendered(string query)
+    {
+        var page = await browser!.NewPageAsync();
+        var thrown = new TaskCompletionSource();
+        page.Console += (_, message) =>
+        {
+            if (message.Text.Contains("Broke once rendered."))
+            {
+                thrown.TrySetResult();
+            }
+        };
+
+        await page.GotoAsync($"{Root}?throwOnceRendered{query}");
+
+        await AssertStartedAsync(page);
+        await thrown.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.Delay(1000);
+        var failures = await page.EvaluateAsync<int>("window.bootFailures ?? 0");
+        await Assert.That(failures).IsEqualTo(0);
+        var failed = await page.Locator(".blazor-boot-failed").CountAsync();
+        await Assert.That(failed).IsEqualTo(0);
+    }
+
+    // A failure has a link to report it only when the app asks for one, and reportUrl's function returned one,
+    // and there is something in the app to put right, which a browser with WebAssembly turned off is not.
+    [Test]
+    [Arguments("?throwInMain", false)]
+    [Arguments("?throwInMain&reportFunction=null", false)]
+    [Arguments("?gitHubRepo=SimonCropp/BlazorBoot", true)]
+    public async Task ShowsNoReportLink(string query, bool wasmOff)
+    {
+        var page = await browser!.NewPageAsync();
+        if (wasmOff)
+        {
+            await page.AddInitScriptAsync("delete globalThis.WebAssembly;");
+        }
+
+        await page.GotoAsync(Root + query);
+
+        await WaitForAsync(page, "() => window.bootFailure !== undefined", "onFailure was never called.");
+        var links = await page.Locator(".blazor-boot-report").CountAsync();
+        await Assert.That(links).IsEqualTo(0);
+    }
+
+    // gitHubRepo, as owner/name or a URL, links to a new issue there, saying which app and version could not
+    // start, in which browser, and the error with its stack trace: .NET's for what a component throws, and only
+    // the browser's for what Main does, which .NET hands over without one.
+    [Test]
+    [Arguments("throwInMain", "SimonCropp/BlazorBoot", "https://github.com/SimonCropp/BlazorBoot/issues/new", "Broke in Main.", "(Broke in Main.)\n    at ")]
+    [Arguments("throwInMain", "https://github.example/team/app.git", "https://github.example/team/app/issues/new", "Broke in Main.", "(Broke in Main.)\n    at ")]
+    [Arguments("throwInRender", "SimonCropp/BlazorBoot", "https://github.com/SimonCropp/BlazorBoot/issues/new", "Unhandled exception rendering component: Broke in App.", "System.InvalidOperationException: Broke in App.\nat Sample.App.OnInitialized()")]
+    public async Task LinksToANewGitHubIssue(string query, string repo, string address, string message, string details)
+    {
+        var page = await browser!.NewPageAsync();
+
+        await page.GotoAsync($"{Root}?{query}&gitHubRepo={Uri.EscapeDataString(repo)}");
+
+        var link = await ReportLinkAsync(page);
+        await Assert.That(link.Address).IsEqualTo(address);
+        await Assert.That(link.Text).IsEqualTo("Report this error");
+        await Assert.That(link.Query["title"]).IsEqualTo($"Sample could not start: {message}");
+        var version = await page.EvaluateAsync<string>("window.blazorBootVersion");
+        var userAgent = await page.EvaluateAsync<string>("navigator.userAgent");
+        var body = link.Query["body"];
+        await Assert.That(body).StartsWith($" * App: Sample\n * Version: {version}\n * Browser: {userAgent}\n * Error:\n```\n");
+        await Assert.That(body).Contains(details);
+        await Assert.That(body).EndsWith("\n```");
+        var target = await page.GetAttributeAsync(".blazor-boot-report", "target");
+        await Assert.That(target).IsEqualTo("_blank");
+    }
+
+    // GitHub turns away a link that is too long, so a deep stack trace is cut short from its end, and says so.
+    // A '#' or '&' in the message does not end the title, and nor does half an emoji break the link.
+    [Test]
+    public async Task CutsALongErrorToWhatALinkCanHold()
+    {
+        var page = await browser!.NewPageAsync();
+        await page.RouteAsync(
+            "**/_framework/blazor.webassembly*.js",
+            _ => _.FulfillAsync(
+                new()
+                {
+                    ContentType = "text/javascript",
+                    Body = "window.Blazor = { start() { const error = new Error('Broke in C# & R&D \\ud83d'); error.stack = `Error: ${error.message}\\n` + Array.from({ length: 500 }, (_, index) => `    at frame${index} (app.js)`).join('\\n'); throw error; } };"
+                }));
+
+        await page.GotoAsync(Root + "?gitHubRepo=SimonCropp/BlazorBoot");
+
+        var link = await ReportLinkAsync(page);
+        await Assert.That(link.Url.Length).IsLessThanOrEqualTo(7500);
+        await Assert.That(link.Url.Length).IsGreaterThan(7000);
+        await Assert.That(link.Query["title"]).IsEqualTo("Sample could not start: Broke in C# & R&D \ufffd");
+        var body = link.Query["body"];
+        await Assert.That(body).Contains("at frame0 (app.js)");
+        await Assert.That(body).DoesNotContain("at frame499 (app.js)");
+        await Assert.That(body).EndsWith("… cut short, the whole of it being too long for a link.\n```");
+    }
+
+    // reportUrl is where the link goes, as it is or as a function makes it from the failure, ahead of gitHubRepo.
+    [Test]
+    [Arguments("reportUrl=https://example.test/help", "https://example.test/help")]
+    [Arguments("reportFunction", "https://example.test/report?message=Broke+in+Main.")]
+    public async Task LinksToTheReportUrl(string query, string url)
+    {
+        var page = await browser!.NewPageAsync();
+
+        await page.GotoAsync($"{Root}?throwInMain&gitHubRepo=SimonCropp/BlazorBoot&{query}");
+
+        var link = await ReportLinkAsync(page);
+        await Assert.That(link.Url).IsEqualTo(url);
+        if (query == "reportFunction")
+        {
+            var keys = await page.EvaluateAsync<string[]>("Object.keys(window.reported).sort()");
+            await Assert.That(string.Join(' ', keys)).IsEqualTo("browser details message name version");
+        }
+    }
+
+    // A reportUrl that throws leaves the failure shown without a link, and onFailure still hears of it.
+    [Test]
+    public async Task ShowsTheFailureWhenReportUrlThrows()
+    {
+        var page = await browser!.NewPageAsync();
+        var thrown = new TaskCompletionSource();
+        page.PageError += (_, error) =>
+        {
+            if (error.Contains("reportUrl threw."))
+            {
+                thrown.TrySetResult();
+            }
+        };
+
+        await page.GotoAsync(Root + "?throwInMain&reportFunction=throw");
+
+        await AssertAppFailedAsync(page);
+        await thrown.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var links = await page.Locator(".blazor-boot-report").CountAsync();
+        await Assert.That(links).IsEqualTo(0);
+    }
+
+    // A report link of the app's own on the loading screen is used, where it is and worded as it is.
+    [Test]
+    public async Task UsesTheAppsOwnReportLink()
+    {
+        var page = await browser!.NewPageAsync();
+
+        await page.GotoAsync(Root + "?throwInMain&ownReport&gitHubRepo=SimonCropp/BlazorBoot");
+
+        var link = await ReportLinkAsync(page);
+        await Assert.That(link.Text).IsEqualTo("Tell us");
+        await Assert.That(link.Address).IsEqualTo("https://github.com/SimonCropp/BlazorBoot/issues/new");
+        var first = await page.EvaluateAsync<bool>("document.querySelector('.blazor-boot').firstElementChild.matches('.blazor-boot-report')");
+        await Assert.That(first).IsTrue();
+    }
+
+    // The one report link on the loading screen, once it is visible, with its query taken apart.
+    static async Task<(string Url, string Address, string? Text, Dictionary<string, string> Query)> ReportLinkAsync(IPage page)
+    {
+        // Strict, so more than one link is an error.
+        var link = page.Locator(".blazor-boot-report");
+        await link.WaitForAsync();
+        var url = (await link.GetAttributeAsync("href"))!;
+        var parts = url.Split('?', 2);
+        var query = parts
+            .Skip(1)
+            .SelectMany(_ => _.Split('&'))
+            .Select(_ => _.Split('=', 2))
+            .ToDictionary(_ => _[0], _ => WebUtility.UrlDecode(_[1]));
+        return (url, parts[0], await link.TextContentAsync(), query);
+    }
+
+    // The app threw before it rendered: once onFailure has heard, the loading screen is marked failed, names the
+    // app, and no longer spins.
+    static async Task AssertAppFailedAsync(IPage page, string screen = ".blazor-boot")
+    {
+        await WaitForAsync(page, "() => window.bootFailure !== undefined", "onFailure was never called.");
+        var failed = await page.EvaluateAsync<bool>("screen => document.querySelector(screen).classList.contains('blazor-boot-failed')", screen);
+        await Assert.That(failed).IsTrue();
+        var message = await page.TextContentAsync(".blazor-boot-message");
+        await Assert.That(message).IsEqualTo("Sample could not start");
+        var spinning = await page.IsVisibleAsync(".blazor-boot-spinner");
+        await Assert.That(spinning).IsFalse();
+    }
+
     // Without a name, the failure message calls it "The app".
     [Test]
     public async Task CallsItTheAppWithoutAName()
