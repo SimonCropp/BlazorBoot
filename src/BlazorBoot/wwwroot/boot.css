@@ -65,18 +65,24 @@
     font-variant-numeric: tabular-nums;
 }
 
-.blazor-boot-progress:empty,
-.blazor-boot-failed .blazor-boot-progress {
-    display: none;
-}
-
 .blazor-boot-version {
     margin-top: 0.25rem;
     color: var(--blazor-boot-muted, #6c757d);
     font-size: 0.8rem;
 }
 
-.blazor-boot-version:empty {
+/*
+    boot.js fills these in once the loading screen is already painted: the version as it starts, and the
+    percentage a second into the downloads, or never. A space holds the line of each from the first paint, so
+    nothing on the loading screen moves when they appear.
+*/
+.blazor-boot-progress:empty::before,
+.blazor-boot-version:empty::before {
+    content: '\a0';
+}
+
+.blazor-boot-failed .blazor-boot-progress,
+.blazor-boot-failed .blazor-boot-version:empty {
     display: none;
 }
 

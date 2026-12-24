@@ -1214,7 +1214,9 @@ public class BootTests(string framework)
         await Task.Delay(4000);
 
         var line = await page.TextContentAsync(".blazor-boot-progress");
-        await Assert.That(line).IsEqualTo("\u00a0");
+        await Assert.That(line).IsEqualTo("");
+        var height = await page.EvaluateAsync<int>("document.querySelector('.blazor-boot-progress').offsetHeight");
+        await Assert.That(height).IsGreaterThan(0);
         var bar = await page.EvaluateAsync<string>("document.querySelector('.blazor-boot').style.getPropertyValue('--blazor-boot-progress')");
         await Assert.That(bar).IsEqualTo("");
         release.SetResult();
@@ -1222,6 +1224,61 @@ public class BootTests(string framework)
         var percents = await ProgressSeenAsync(page);
         await Assert.That(percents.Count).IsEqualTo(0);
     }
+
+    // Nothing on the loading screen moves from its first paint until the app renders: not as boot.js fills in the
+    // version, nor as the downloads start, nor as the percentage appears. boot.js is held until the loading
+    // screen has been painted without it, as it is on a first visit.
+    [Test]
+    public async Task KeepsTheLoadingScreenStill()
+    {
+        var page = await browser!.NewPageAsync();
+        var release = new TaskCompletionSource();
+        await page.RouteAsync(
+            "**/_content/BlazorBoot/boot.js",
+            async _ =>
+            {
+                await release.Task;
+                await _.ContinueAsync();
+            });
+        await page.AddInitScriptAsync(recordProgress);
+        await page.AddInitScriptAsync(recordPlaces);
+
+        await page.GotoAsync(
+            Root + "?slow",
+            new()
+            {
+                WaitUntil = WaitUntilState.Commit
+            });
+        await WaitForAsync(
+            page,
+            "() => window.placesSeen.length > 0",
+            "The loading screen was never painted.");
+        release.SetResult();
+
+        await AssertStartedAsync(page);
+        var percents = await ProgressSeenAsync(page);
+        await Assert.That(percents.Count).IsGreaterThan(0);
+        var places = await page.EvaluateAsync<string[]>("window.placesSeen");
+        await Assert.That(string.Join('\n', places)).IsEqualTo(places[0]);
+    }
+
+    // An init script that notes, each frame, where the parts of the loading screen are, when any has moved.
+    const string recordPlaces = """
+                                window.placesSeen = [];
+                                const notePlaces = () => {
+                                    const parts = ['spinner', 'message', 'progress', 'version']
+                                        .map(_ => document.querySelector(`.blazor-boot-${_}`));
+                                    if (parts.every(_ => _)) {
+                                        const places = parts.map(_ => `${_.className}: ${_.offsetTop}`).join(', ');
+                                        if (places !== window.placesSeen.at(-1)) {
+                                            window.placesSeen.push(places);
+                                        }
+                                    }
+
+                                    requestAnimationFrame(notePlaces);
+                                };
+                                requestAnimationFrame(notePlaces);
+                                """;
 
     // An init script that notes each percentage the loading screen shows.
     const string recordProgress = """

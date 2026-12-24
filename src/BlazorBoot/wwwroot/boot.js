@@ -662,7 +662,8 @@
     //
     // Nothing is shown until the downloads have taken as long as the delay, and nothing at all when every file
     // is in by then. On a repeat visit they all come from the browser's cache within a moment, and a
-    // percentage would only flicker up to 100% and sit there while the runtime starts.
+    // percentage would only flicker up to 100% and sit there while the runtime starts. boot.css keeps the empty
+    // line open until then, so nothing else moves when the percentage appears.
     function progress(screen, delay) {
         const element = screen?.querySelector('.blazor-boot-progress');
         if (!element) {
@@ -704,9 +705,6 @@
             }
 
             if (files.size === 0) {
-                // A space holds the percentage's line, so the rest of the loading screen does not move when
-                // the percentage appears.
-                element.textContent = '\u00a0';
                 setTimeout(() => {
                     due = true;
                     update();
