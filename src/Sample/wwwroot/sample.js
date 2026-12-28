@@ -187,16 +187,15 @@
         options.loading = null;
     }
 
-    // ?gitHubRepo=owner/name has a failure link to a new issue there. ?reportUrl=https://... has it link there
-    // instead, and ?reportFunction to what a function makes of the failure: nowhere with ?reportFunction=null,
-    // and with ?reportFunction=throw it throws.
-    if (query.has('gitHubRepo')) {
-        options.gitHubRepo = query.get('gitHubRepo');
-    }
-
-    if (query.has('reportUrl')) {
-        options.reportUrl = query.get('reportUrl');
-    }
+    // ?gitHubRepo=SimonCropp/BlazorBoot has a failure link to a new issue there. ?reportUrl=https://example.test/help
+    // has it link there instead, and ?reportFunction to what a function makes of the failure: nowhere with
+    // ?reportFunction=null, and with ?reportFunction=throw it throws. The first two only pick from the addresses
+    // here, and any other gets no link: this page is on a public site, where a link to it could otherwise have
+    // its report link go anywhere, or run a script.
+    const gitHubRepos = ['SimonCropp/BlazorBoot', 'https://github.example/team/app.git'];
+    const reportUrls = ['https://example.test/help'];
+    options.gitHubRepo = gitHubRepos.find(_ => _ === query.get('gitHubRepo'));
+    options.reportUrl = reportUrls.find(_ => _ === query.get('reportUrl'));
 
     if (query.has('reportFunction')) {
         options.reportUrl = failure => {

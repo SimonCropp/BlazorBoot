@@ -670,6 +670,23 @@ public class BootTests(string framework)
         await Assert.That(links).IsEqualTo(0);
     }
 
+    // The sample is on a public site, so its query string only picks where the report link goes from the
+    // addresses the sample lists: one it does not list, a script included, gets no link.
+    [Test]
+    [Arguments("reportUrl=javascript:alert(document.domain)")]
+    [Arguments("reportUrl=https://elsewhere.test/help")]
+    [Arguments("gitHubRepo=https://elsewhere.test/team/app")]
+    public async Task TheSampleLinksOnlyToAddressesItLists(string query)
+    {
+        var page = await browser!.NewPageAsync();
+
+        await page.GotoAsync($"{Root}?throwInMain&{query}");
+
+        await AssertAppFailedAsync(page);
+        var links = await page.Locator(".blazor-boot-report").CountAsync();
+        await Assert.That(links).IsEqualTo(0);
+    }
+
     // gitHubRepo, as owner/name or a URL, links to a new issue there, saying which app and version could not
     // start, in which browser, and the error with its stack trace: .NET's for what a component throws, and only
     // the browser's for what Main does, which .NET hands over without one.
