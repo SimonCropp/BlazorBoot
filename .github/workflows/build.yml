@@ -52,9 +52,9 @@ jobs:
       - name: Build
         run: dotnet build src --configuration Release ${{ env.VERSION_ARGUMENT }}
 
-      # The tests install Chromium themselves, but not the system libraries it needs on Linux.
-      - name: Install Chromium
-        run: pwsh src/Tests/bin/Release/net11.0/playwright.ps1 install --with-deps chromium
+      # The tests install the browsers themselves, but not the system libraries they need on Linux.
+      - name: Install browsers
+        run: pwsh src/Tests/bin/Release/net11.0/playwright.ps1 install --with-deps chromium firefox
 
       - name: Test
         run: src/Tests/bin/Release/net11.0/Tests --no-ansi --progress off

@@ -9,20 +9,22 @@ public class HostTests
     static WebApplication? app;
     static IPlaywright? playwright;
     static IBrowser? browser;
+    static IBrowser? firefox;
 
     [Before(Class)]
     public static async Task Start()
     {
         app = await Serve(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "package-host")));
 
-        var exitCode = Program.Main(["install", "chromium"]);
+        var exitCode = Program.Main(["install", "chromium", "firefox"]);
         if (exitCode != 0)
         {
-            throw new($"Playwright could not install Chromium: exit code {exitCode}");
+            throw new($"Playwright could not install Chromium and Firefox: exit code {exitCode}");
         }
 
         playwright = await Playwright.CreateAsync();
         browser = await playwright.Chromium.LaunchAsync();
+        firefox = await playwright.Firefox.LaunchAsync();
     }
 
     [After(Class)]
@@ -31,6 +33,11 @@ public class HostTests
         if (browser != null)
         {
             await browser.CloseAsync();
+        }
+
+        if (firefox != null)
+        {
+            await firefox.CloseAsync();
         }
 
         playwright?.Dispose();
@@ -82,7 +89,8 @@ public class HostTests
             .Select(_ => (_.Route, Properties: _.Properties.ToDictionary(property => property.Name, property => property.Value)))
             .Where(_ => _.Properties.GetValueOrDefault("PreloadGroup") == "webassembly")
             .OrderBy(_ => int.Parse(_.Properties["PreloadOrder"]))
-            .Select(_ => $"</{_.Route}>; rel={_.Properties["PreloadRel"]}; as={_.Properties["PreloadAs"]}; crossorigin={_.Properties["PreloadCrossorigin"]}");
+            // As modules, which they all are: Firefox does not take a module from rel=preload.
+            .Select(_ => $"</{_.Route}>; rel=modulepreload");
         return string.Join(", ", links);
     }
 
@@ -107,9 +115,11 @@ public class HostTests
     // All of them are fetched while blazor.webassembly.js, which the rest of the start waits for, is held back,
     // and each once: the address in the header is the one the runtime imports.
     [Test]
-    public async Task PreloadsFromALinkHeader()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task PreloadsFromALinkHeader(bool inFirefox)
     {
-        var page = await browser!.NewPageAsync();
+        var page = await (inFirefox ? firefox! : browser!).NewPageAsync();
         var held = await HeldBack.Start(page, HeldBack.BlazorScript, HeldBack.Scripts);
 
         await page.GotoAsync(app!.Urls.First());

@@ -1,7 +1,7 @@
 // Drives the published sample in Chromium, failing downloads through Playwright as the network would, once
 // for each .NET the package supports: Tests.csproj publishes the sample for each, and their
-// blazor.webassembly.js differ. Each test boots a WebAssembly runtime, which is CPU-heavy, so they run one at
-// a time.
+// blazor.webassembly.js differ. What is preloaded is tested in Firefox too, as the two differ in what a module
+// is taken from. Each test boots a WebAssembly runtime, which is CPU-heavy, so they run one at a time.
 
 [NotInParallel]
 [Arguments("net11.0")]
@@ -13,6 +13,7 @@ public class BootTests(string framework)
     static Dictionary<string, string> packageRoots = [];
     static IPlaywright? playwright;
     static IBrowser? browser;
+    static IBrowser? firefox;
 
     // Where the sample published for this run's framework is served.
     string Root => roots[framework];
@@ -26,14 +27,15 @@ public class BootTests(string framework)
         await ServeEach("sample-publish", roots);
         await ServeEach("package-publish", packageRoots);
 
-        var exitCode = Program.Main(["install", "chromium"]);
+        var exitCode = Program.Main(["install", "chromium", "firefox"]);
         if (exitCode != 0)
         {
-            throw new($"Playwright could not install Chromium: exit code {exitCode}");
+            throw new($"Playwright could not install Chromium and Firefox: exit code {exitCode}");
         }
 
         playwright = await Playwright.CreateAsync();
         browser = await playwright.Chromium.LaunchAsync();
+        firefox = await playwright.Firefox.LaunchAsync();
     }
 
     [After(Class)]
@@ -42,6 +44,11 @@ public class BootTests(string framework)
         if (browser != null)
         {
             await browser.CloseAsync();
+        }
+
+        if (firefox != null)
+        {
+            await firefox.CloseAsync();
         }
 
         playwright?.Dispose();
@@ -155,15 +162,19 @@ public class BootTests(string framework)
     // while blazor.webassembly.js is held back, which everything that would import them waits for: from the
     // <link rel="preload"> the SDK fills in (OverrideHtmlAssetPlaceholders), for dotnet.js, which it marks itself,
     // and for the three the package's build target marks as it does. Each is still fetched once, as the
-    // runtime's import takes what was preloaded. The same holds in an app that references the package, where the
-    // module comes to it another way.
+    // runtime's import takes what was preloaded, which Firefox does only from the rel="modulepreload" the
+    // target makes of each. The same holds in an app that references the package, where the module comes to it
+    // another way.
     [Test]
-    [Arguments(sample, "")]
-    [Arguments(sample, "cached/")]
-    [Arguments(package, "")]
-    public async Task PreloadsWhatAStartImports(string app, string path)
+    [Arguments(sample, "", false)]
+    [Arguments(sample, "cached/", false)]
+    [Arguments(package, "", false)]
+    [Arguments(sample, "", true)]
+    [Arguments(sample, "cached/", true)]
+    [Arguments(package, "", true)]
+    public async Task PreloadsWhatAStartImports(string app, string path, bool inFirefox)
     {
-        var page = await browser!.NewPageAsync();
+        var page = await (inFirefox ? firefox! : browser!).NewPageAsync();
         var held = await HeldBack.Start(page, HeldBack.BlazorScript, HeldBack.Scripts);
 
         await page.GotoAsync(RootOf(app) + path);
@@ -188,7 +199,7 @@ public class BootTests(string framework)
             async _ =>
             {
                 var response = await _.FetchAsync();
-                var links = new Regex("""<link [^>]*rel="preload"[^>]*>""");
+                var links = new Regex("""<link [^>]*rel="modulepreload"[^>]*>""");
                 await _.FulfillAsync(
                     new()
                     {
