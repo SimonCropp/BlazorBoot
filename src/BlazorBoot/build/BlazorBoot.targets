@@ -261,4 +261,88 @@
     </ItemGroup>
   </Target>
 
+  <!--
+    The scripts marked are all modules, and Firefox does not take a module from rel="preload" as="script": it
+    asks for each again. Every browser takes one from rel="modulepreload". So where the SDK fills in the app's
+    pages, all four, with the one the SDK marked, are changed to that once they are marked.
+
+    Not where a page has the link above its import map. A browser that allows no import map once a module has
+    been asked for (Firefox 157, say) then ignores the map, looks for dotnet.js without its fingerprint, and the
+    app never starts. Such an app keeps rel="preload", which starts in every browser, and is told to move the
+    link. Nor where the SDK fills in no page, as what reads the marks there may write them above a map too.
+
+    The pages are found and read as the SDK's OverrideHtmlAssetPlaceholders task does, by the same patterns.
+  -->
+  <PropertyGroup>
+    <_BlazorBootPreloadLink>&lt;link\s+rel="preload"(\s+id="webassembly")?\s*/?&gt;</_BlazorBootPreloadLink>
+    <_BlazorBootPreloadLinkAboveMap>(?s)$(_BlazorBootPreloadLink).*&lt;script\s+type="importmap"\s*&gt;</_BlazorBootPreloadLinkAboveMap>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <_BlazorBootScriptPreload Include="Property" Name="PreloadGroup" Value="webassembly" />
+    <_BlazorBootScriptPreload Include="Property" Name="PreloadRel" Value="preload" />
+    <_BlazorBootScriptPreload Include="Property" Name="PreloadAs" Value="script" />
+    <_BlazorBootModulePreloadOperation Include="Replace" UpdateTarget="Property" Name="PreloadRel" Value="preload" NewValue="modulepreload" />
+  </ItemGroup>
+
+  <Target Name="_BlazorBootReadPages">
+    <ItemGroup Condition="'$(OverrideHtmlAssetPlaceholders)' == 'true'">
+      <_BlazorBootPreloadPage Include="@(Content->'%(FullPath)')"
+                              Condition="'%(Extension)' == '.html' And $([System.Text.RegularExpressions.Regex]::IsMatch($([System.IO.File]::ReadAllText('%(FullPath)')), '$(_BlazorBootPreloadLink)'))" />
+      <_BlazorBootLinkAboveMapPage Include="@(_BlazorBootPreloadPage)"
+                                   Condition="'%(Identity)' != '' And $([System.Text.RegularExpressions.Regex]::IsMatch($([System.IO.File]::ReadAllText('%(FullPath)')), '$(_BlazorBootPreloadLinkAboveMap)'))" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_BlazorBootModulePreload>false</_BlazorBootModulePreload>
+      <_BlazorBootModulePreload Condition="'@(_BlazorBootPreloadPage)' != '' And '@(_BlazorBootLinkAboveMapPage)' == ''">true</_BlazorBootModulePreload>
+    </PropertyGroup>
+    <Warning Code="BLAZORBOOT001"
+             File="%(_BlazorBootLinkAboveMapPage.FullPath)"
+             Text="The preload link is above the import map, so Firefox does not use the scripts it preloads. Move &lt;link rel=&quot;preload&quot; id=&quot;webassembly&quot; /&gt; below &lt;script type=&quot;importmap&quot;&gt;&lt;/script&gt;."
+             Condition="'@(_BlazorBootLinkAboveMapPage)' != ''" />
+  </Target>
+
+  <Target Name="_BlazorBootModulePreloadBuild"
+          AfterTargets="_BlazorBootMarkBuildPreloads"
+          DependsOnTargets="_BlazorBootReadPages"
+          Condition="'$(BlazorBootPreload)' != 'false' And '$(WasmPreloadAssets)' != 'false' And '$(WasmBuildingForNestedPublish)' != 'true'">
+    <FilterStaticWebAssetEndpoints Endpoints="@(StaticWebAssetEndpoint)"
+                                   Filters="@(_BlazorBootScriptPreload)"
+                                   Condition="'$(_BlazorBootModulePreload)' == 'true'">
+      <Output TaskParameter="FilteredEndpoints" ItemName="_BlazorBootBuildScriptPreload" />
+    </FilterStaticWebAssetEndpoints>
+    <UpdateStaticWebAssetEndpoints EndpointsToUpdate="@(_BlazorBootBuildScriptPreload)"
+                                   AllEndpoints="@(_BlazorBootBuildScriptPreload)"
+                                   Operations="@(_BlazorBootModulePreloadOperation)"
+                                   Condition="'@(_BlazorBootBuildScriptPreload)' != ''">
+      <Output TaskParameter="UpdatedEndpoints" ItemName="_BlazorBootBuildModulePreload" />
+    </UpdateStaticWebAssetEndpoints>
+    <ItemGroup>
+      <StaticWebAssetEndpoint Remove="@(_BlazorBootBuildScriptPreload)" MatchOnMetadata="Identity;AssetFile" />
+      <StaticWebAssetEndpoint Include="@(_BlazorBootBuildModulePreload)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The same in a publish, for the files it makes again. Those it takes from the build were changed there. -->
+  <Target Name="_BlazorBootModulePreloadPublish"
+          AfterTargets="_BlazorBootMarkPublishPreloads"
+          DependsOnTargets="_BlazorBootReadPages"
+          Condition="'$(BlazorBootPreload)' != 'false' And '$(WasmPreloadAssets)' != 'false' And '$(WasmBuildingForNestedPublish)' != 'true'">
+    <FilterStaticWebAssetEndpoints Endpoints="@(StaticWebAssetEndpoint)"
+                                   Filters="@(_BlazorBootScriptPreload)"
+                                   Condition="'$(_BlazorBootModulePreload)' == 'true'">
+      <Output TaskParameter="FilteredEndpoints" ItemName="_BlazorBootPublishScriptPreload" />
+    </FilterStaticWebAssetEndpoints>
+    <UpdateStaticWebAssetEndpoints EndpointsToUpdate="@(_BlazorBootPublishScriptPreload)"
+                                   AllEndpoints="@(_BlazorBootPublishScriptPreload)"
+                                   Operations="@(_BlazorBootModulePreloadOperation)"
+                                   Condition="'@(_BlazorBootPublishScriptPreload)' != ''">
+      <Output TaskParameter="UpdatedEndpoints" ItemName="_BlazorBootPublishModulePreload" />
+    </UpdateStaticWebAssetEndpoints>
+    <ItemGroup>
+      <StaticWebAssetEndpoint Remove="@(_BlazorBootPublishScriptPreload)" MatchOnMetadata="Identity;AssetFile" />
+      <StaticWebAssetEndpoint Include="@(_BlazorBootPublishModulePreload)" />
+    </ItemGroup>
+  </Target>
+
 </Project>

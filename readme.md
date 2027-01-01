@@ -43,9 +43,9 @@ In `wwwroot/index.html`: the stylesheet, the loading screen inside the app's roo
 ```html
 <head>
     ...
+    <script type="importmap"></script>
     <link rel="preload" id="webassembly" />
     <link rel="stylesheet" href="_content/BlazorBoot/boot.css" />
-    <script type="importmap"></script>
 </head>
 
 <body>
@@ -90,6 +90,10 @@ The preload link has the browser fetch the scripts every start imports alongside
  * `dotnet.runtime.js` and `dotnet.native.js`, which it imports next, as the downloads start.
 
 The package's build target marks the last three as the SDK marks the first, so the SDK writes a link for each. The first two take a round trip each off the start, before the framework begins to download.
+
+They are all modules, and Firefox does not take a module from the `rel="preload" as="script"` the SDK marks `dotnet.js` with: it asks for each again, and warns in the console that the preload was not used. So the build target has all four written as `rel="modulepreload"`, which every browser takes them from.
+
+The preload link goes below the import map. With a `modulepreload` above it, a browser that allows no import map once a module has been asked for (Firefox 157, say) ignores the map, and the app never starts. So where a page has the link above its import map, the four keep `rel="preload"`, the app starts as before, and the build warns (`BLAZORBOOT001`) which page to move the link in.
 
 On a page with an import map and no preload link, `boot.js` preloads `BlazorBoot.lib.module.js` itself, from the map, as the module's URL is fingerprinted.
 
@@ -143,12 +147,15 @@ static string PreloadHeader(IEndpointRouteBuilder app)
         .Select(_ => (_.Route, Properties: _.Properties.ToDictionary(property => property.Name, property => property.Value)))
         .Where(_ => _.Properties.GetValueOrDefault("PreloadGroup") == "webassembly")
         .OrderBy(_ => int.Parse(_.Properties["PreloadOrder"]))
-        .Select(_ => $"</{_.Route}>; rel={_.Properties["PreloadRel"]}; as={_.Properties["PreloadAs"]}; crossorigin={_.Properties["PreloadCrossorigin"]}");
+        // As modules, which they all are: Firefox does not take a module from rel=preload.
+        .Select(_ => $"</{_.Route}>; rel=modulepreload");
     return string.Join(", ", links);
 }
 ```
 
 `StaticAssetDescriptor` is in `Microsoft.AspNetCore.StaticAssets`. The addresses are from the root of the site, so an app served from a path of its own needs that path before each.
+
+It is for a page with no import map, as one the SDK does not fill in has none: the header reaches the browser before the map would, and is then a `modulepreload` above it (see [Preloading](#preloading)).
 
 The header and the link do the same: on such a page either takes two round trips off the start. A header does more only behind a server or CDN that sends it ahead of the page, as a `103 Early Hints`.
 

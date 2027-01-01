@@ -10,9 +10,9 @@ Starts a Blazor WebAssembly app reliably, the same way in every app:
  * Keeps a large (AOT) runtime in Cache Storage, which a browser's HTTP cache drops ([dotnet/runtime#138636](https://github.com/dotnet/runtime/issues/138636)): one of 25 MiB or more by default.
 
 ```html
+<script type="importmap"></script>
 <link rel="preload" id="webassembly" />
 <link rel="stylesheet" href="_content/BlazorBoot/boot.css" />
-<script type="importmap"></script>
 ...
 <div id="app">
     <div class="blazor-boot">
