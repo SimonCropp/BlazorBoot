@@ -83,16 +83,76 @@ The SDK fills in the preload link, the import map and the `#[.{fingerprint}]` wh
 </PropertyGroup>
 ```
 
-Each takes a round trip off the start, before the framework begins to download:
+The preload link has the browser fetch the scripts every start imports alongside the page's own, where each is otherwise fetched only once the one that leads to it has run:
 
- * The preload link has the browser fetch `dotnet.js` alongside the page's scripts. Without it, `dotnet.js` is fetched only once `Blazor.start` asks for it.
- * `boot.js` preloads `BlazorBoot.lib.module.js`, which the runtime imports once it has read `dotnet.js`, and waits for before it downloads anything (see [The percentage](#the-percentage)). The module's URL is fingerprinted, so `boot.js` reads it from the import map. Without an import map, the runtime fetches the module only once `dotnet.js` is in.
+ * `dotnet.js`, which `Blazor.start` asks for. The SDK marks this one to be preloaded, and fills the link in with it.
+ * `BlazorBoot.lib.module.js`, which the runtime imports once it has read `dotnet.js`, and waits for before it downloads anything (see [The percentage](#the-percentage)).
+ * `dotnet.runtime.js` and `dotnet.native.js`, which it imports next, as the downloads start.
 
-Without them the app starts the same way, two round trips later. The SDK fills in only the `.html` pages in `wwwroot`, and with `OverrideHtmlAssetPlaceholders` set it publishes the framework's scripts under fingerprinted names. So an app started from a page the SDK does not fill in, such as an `.aspx` page, leaves the property unset, and keeps `_framework/blazor.webassembly.js`.
+The package's build target marks the last three as the SDK marks the first, so the SDK writes a link for each. The first two take a round trip each off the start, before the framework begins to download.
+
+On a page with an import map and no preload link, `boot.js` preloads `BlazorBoot.lib.module.js` itself, from the map, as the module's URL is fingerprinted.
+
+Without the link and the map the app starts the same way, two round trips later. The SDK fills in only the `.html` pages in `wwwroot`, and with `OverrideHtmlAssetPlaceholders` set it publishes the framework's scripts under fingerprinted names. So an app started from a page the SDK does not fill in, such as an `.aspx` page, leaves the property unset, and keeps `_framework/blazor.webassembly.js`.
+
+An app hosted by an ASP.NET Core project is one of these (as of the .NET 11.0.101 SDK). With the property set in the app, publishing the host publishes the app's page with its placeholders still in it, and the app never starts. The page is filled in when the host is only built, so this shows once it is published. Setting the property in the host as well changes nothing, and in the host alone fails the publish. Such an app leaves it unset in both, and is preloaded with a [Link header](#preloading-with-a-link-header).
 
 A published import map lists only the modules the SDK takes to be fingerprinted, and it does not take a package's module to be: packing writes the fingerprint into the module's path, which loses the pattern the SDK looks for. So the package's build target gives the module its pattern back where the SDK reads it for the import map, and nothing else changes. That target and the item it changes are the SDK's own, in .NET 10 and 11, not a documented API: should a later SDK change them, the module is left out of the published import map, and fetched once `dotnet.js` is in.
 
+The targets and tasks that mark the scripts are the SDK's own too. `BlazorBootPreload` turns the marking off, for an app whose own `loadBootResource` takes the scripts from elsewhere, say, and would otherwise download them twice.
+
+| MSBuild property | |
+| --- | --- |
+| `BlazorBootPreload` | `false` marks none of the three. The SDK's own `WasmPreloadAssets`, as `false`, marks none of the four. |
+
 Do not preload the framework's `.wasm` files as well. BlazorBoot downloads them itself, to retry them and count their bytes, and a preload of a runtime kept in [Cache Storage](#the-runtime-cache) would download it from the network on every visit.
+
+
+### Preloading with a Link header
+
+A page the SDK does not fill in can have the same scripts preloaded by the ASP.NET Core project that serves it. What marks a script is in the endpoints `MapStaticAssets` maps, so the server can write the links as a `Link` header, with the fingerprinted names of that build:
+
+```cs
+app.MapStaticAssets();
+
+// Made on the first request, when every endpoint has been mapped.
+var preloads = new Lazy<string>(() => PreloadHeader(app));
+app.MapFallbackToFile(
+    "index.html",
+    new StaticFileOptions
+    {
+        OnPrepareResponse = _ =>
+        {
+            var headers = _.Context.Response.Headers;
+            headers.Link = preloads.Value;
+
+            // The header names this build's files, so a page kept from an earlier one would preload files
+            // the app no longer asks for.
+            headers.CacheControl = "no-cache";
+        }
+    });
+
+static string PreloadHeader(IEndpointRouteBuilder app)
+{
+    var links = app.DataSources
+        .SelectMany(_ => _.Endpoints)
+        .Select(_ => _.Metadata.GetMetadata<StaticAssetDescriptor>())
+        .OfType<StaticAssetDescriptor>()
+        // A file has an endpoint for each form it is compressed in.
+        .DistinctBy(_ => _.Route)
+        .Select(_ => (_.Route, Properties: _.Properties.ToDictionary(property => property.Name, property => property.Value)))
+        .Where(_ => _.Properties.GetValueOrDefault("PreloadGroup") == "webassembly")
+        .OrderBy(_ => int.Parse(_.Properties["PreloadOrder"]))
+        .Select(_ => $"</{_.Route}>; rel={_.Properties["PreloadRel"]}; as={_.Properties["PreloadAs"]}; crossorigin={_.Properties["PreloadCrossorigin"]}");
+    return string.Join(", ", links);
+}
+```
+
+`StaticAssetDescriptor` is in `Microsoft.AspNetCore.StaticAssets`. The addresses are from the root of the site, so an app served from a path of its own needs that path before each.
+
+The header and the link do the same: on such a page either takes two round trips off the start. A header does more only behind a server or CDN that sends it ahead of the page, as a `103 Early Hints`.
+
+The app's build marks the runtime's two scripts and the server's marks BlazorBoot's module, which comes to it from the package. So `BlazorBootPreload` is for both projects, in a `Directory.Build.props`, say.
 
 
 ### Options

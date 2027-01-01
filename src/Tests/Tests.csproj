@@ -41,11 +41,18 @@
        cache, which this build's restore has filled. BlazorBoot is removed from that folder first, so each
        build gets its own package. Restored and published by a dotnet of its own, for a restore of its own,
        which is given this build's version: a release takes that from its tag (build.yml), not from
-       Directory.Build.props, and PackageConsumer references the package of that version exactly. -->
+       Directory.Build.props, and PackageConsumer references the package of that version exactly. Published with
+       no node reuse: MSBuild takes the files of a package never to change, so a process kept from an earlier
+       build would publish with the targets of that build's package.
+
+       PackageHost, an ASP.NET Core project that hosts an app of its own, PackageHostApp, is restored and
+       published in the same way (package-host\). Its restore restores the app it references too. -->
   <PropertyGroup>
     <!-- Where BlazorBoot's build packs it (ProjectDefaults' PackageOutputPath), and CI uploads it from. -->
     <PackageConsumerPackageSource>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..', 'nugets'))</PackageConsumerPackageSource>
     <PackageConsumerProject>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '..', 'PackageConsumer', 'PackageConsumer.csproj'))</PackageConsumerProject>
+    <PackageHostProject>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '..', 'PackageHost', 'PackageHost.csproj'))</PackageHostProject>
+    <PackageHostPublishDir>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', 'bin', '$(Configuration)', 'package-host'))</PackageHostPublishDir>
     <PackageConsumerPublishDir>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', 'bin', '$(Configuration)', 'package-publish'))</PackageConsumerPublishDir>
     <PackageConsumerPackagesDir>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', 'obj', 'package-consumer', 'packages'))</PackageConsumerPackagesDir>
     <PackageConsumerNuGetConfig>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', 'obj', 'package-consumer', 'nuget.config'))</PackageConsumerNuGetConfig>
@@ -78,9 +85,11 @@
                       Lines="$(_PackageConsumerNuGetConfig)"
                       Overwrite="true"
                       WriteOnlyWhenDifferent="true" />
-    <RemoveDir Directories="$(PackageConsumerPublishDir);$([MSBuild]::NormalizePath('$(PackageConsumerPackagesDir)', 'blazorboot'))" />
+    <RemoveDir Directories="$(PackageConsumerPublishDir);$(PackageHostPublishDir);$([MSBuild]::NormalizePath('$(PackageConsumerPackagesDir)', 'blazorboot'))" />
     <Exec Command="&quot;$(PackageConsumerDotnet)&quot; restore &quot;$(PackageConsumerProject)&quot; --configfile &quot;$(PackageConsumerNuGetConfig)&quot; --packages &quot;$(PackageConsumerPackagesDir)&quot; --force --nologo &quot;-p:Version=$(Version)&quot;" />
-    <Exec Command="&quot;$(PackageConsumerDotnet)&quot; publish &quot;$(PackageConsumerProject)&quot; --no-restore --configuration $(Configuration) --framework %(SampleFramework.Identity) --output &quot;$(PackageConsumerPublishDir)%(SampleFramework.Identity)&quot; --nologo &quot;-p:Version=$(Version)&quot;" />
+    <Exec Command="&quot;$(PackageConsumerDotnet)&quot; restore &quot;$(PackageHostProject)&quot; --configfile &quot;$(PackageConsumerNuGetConfig)&quot; --packages &quot;$(PackageConsumerPackagesDir)&quot; --force --nologo &quot;-p:Version=$(Version)&quot;" />
+    <Exec Command="&quot;$(PackageConsumerDotnet)&quot; publish &quot;$(PackageConsumerProject)&quot; --no-restore --configuration $(Configuration) --framework %(SampleFramework.Identity) --output &quot;$(PackageConsumerPublishDir)%(SampleFramework.Identity)&quot; --nologo -nodeReuse:false &quot;-p:Version=$(Version)&quot;" />
+    <Exec Command="&quot;$(PackageConsumerDotnet)&quot; publish &quot;$(PackageHostProject)&quot; --no-restore --configuration $(Configuration) --output &quot;$(PackageHostPublishDir.TrimEnd('\/'))&quot; --nologo -nodeReuse:false &quot;-p:Version=$(Version)&quot;" />
   </Target>
 
 </Project>

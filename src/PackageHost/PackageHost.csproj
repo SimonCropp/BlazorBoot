@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!-- An ASP.NET Core project that hosts PackageHostApp, as an app with a back end is hosted. What the tests use
+       of it is its publish: the files, and the manifest of their endpoints (HostTests.cs). A host takes a
+       package's static web assets from the package and not from the app's build, which neither the sample nor
+       PackageConsumer can show. Not in the solution, for the reason PackageConsumer is not. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\PackageHostApp\PackageHostApp.csproj" />
+  </ItemGroup>
+
+</Project>

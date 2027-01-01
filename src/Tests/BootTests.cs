@@ -151,56 +151,58 @@ public class BootTests(string framework)
         await AssertFailedAsync(page);
     }
 
-    // The first two files the runtime imports are preloaded, so neither waits on the file that leads to it.
-    // dotnet.js is fetched while blazor.webassembly.js, which imports it, is held back: from the
-    // <link rel="preload"> the SDK fills in (OverrideHtmlAssetPlaceholders). BlazorBoot.lib.module.js is
-    // fetched while dotnet.js, which imports it, is held back: from the <link rel="modulepreload"> boot.js adds,
-    // from the page's import map. Each is still fetched once, as the runtime's import takes what was preloaded.
-    // The same holds in an app that references the package: packed, the module's path loses the pattern that
-    // marks it fingerprinted, and the package's build target gives it back, so the module is in the map.
+    // Every script a start imports is preloaded, so none waits on the one that leads to it. All four are fetched
+    // while blazor.webassembly.js is held back, which everything that would import them waits for: from the
+    // <link rel="preload"> the SDK fills in (OverrideHtmlAssetPlaceholders), for dotnet.js, which it marks itself,
+    // and for the three the package's build target marks as it does. Each is still fetched once, as the
+    // runtime's import takes what was preloaded. The same holds in an app that references the package, where the
+    // module comes to it another way.
     [Test]
-    [Arguments(sample, "", blazorScript, dotnetScript)]
-    [Arguments(sample, "", dotnetScript, libraryModule)]
-    [Arguments(sample, "cached/", blazorScript, dotnetScript)]
-    [Arguments(sample, "cached/", dotnetScript, libraryModule)]
-    [Arguments(package, "", blazorScript, dotnetScript)]
-    [Arguments(package, "", dotnetScript, libraryModule)]
-    public async Task PreloadsWhatTheRuntimeImportsFirst(string app, string path, string held, string preloaded)
+    [Arguments(sample, "")]
+    [Arguments(sample, "cached/")]
+    [Arguments(package, "")]
+    public async Task PreloadsWhatAStartImports(string app, string path)
     {
         var page = await browser!.NewPageAsync();
-        var requests = 0;
-        var requested = new TaskCompletionSource();
-        page.Request += (_, request) =>
-        {
-            if (Regex.IsMatch(request.Url, preloaded))
-            {
-                Interlocked.Increment(ref requests);
-                requested.TrySetResult();
-            }
-        };
-        var whileHeld = false;
-        await page.RouteAsync(
-            new Regex(held),
-            async _ =>
-            {
-                try
-                {
-                    await requested.Task.WaitAsync(TimeSpan.FromSeconds(10));
-                    whileHeld = true;
-                }
-                catch (TimeoutException)
-                {
-                    // Never preloaded: let it go, for the runtime to import it once this is in.
-                }
-
-                await _.ContinueAsync();
-            });
+        var held = await HeldBack.Start(page, HeldBack.BlazorScript, HeldBack.Scripts);
 
         await page.GotoAsync(RootOf(app) + path);
 
         await AssertStartedAsync(page);
-        await Assert.That(whileHeld).IsTrue();
-        await Assert.That(requests).IsEqualTo(1);
+        await Assert.That(held.Missing!).IsEmpty();
+        await Assert.That(held.Requests.Values.All(_ => _ == 1)).IsTrue();
+    }
+
+    // On a page with an import map and no preload link, boot.js preloads BlazorBoot.lib.module.js itself, from
+    // the map: it is fetched while dotnet.js, which imports it, is held back. The same holds in an app that
+    // references the package: packed, the module's path loses the pattern that marks it fingerprinted, and the
+    // package's build target gives it back, so the module is in the map.
+    [Test]
+    [Arguments(sample)]
+    [Arguments(package)]
+    public async Task PreloadsItsModuleFromTheImportMap(string app)
+    {
+        var page = await browser!.NewPageAsync();
+        await page.RouteAsync(
+            RootOf(app),
+            async _ =>
+            {
+                var response = await _.FetchAsync();
+                var links = new Regex("""<link [^>]*rel="preload"[^>]*>""");
+                await _.FulfillAsync(
+                    new()
+                    {
+                        Response = response,
+                        Body = links.Replace(await response.TextAsync(), "")
+                    });
+            });
+        var held = await HeldBack.Start(page, HeldBack.DotnetScript, HeldBack.LibraryModule);
+
+        await page.GotoAsync(RootOf(app));
+
+        await AssertStartedAsync(page);
+        await Assert.That(held.Missing!).IsEmpty();
+        await Assert.That(held.Requests.Values.Single()).IsEqualTo(1);
     }
 
     // The sample references the project; PackageConsumer, the package.
@@ -216,10 +218,6 @@ public class BootTests(string framework)
 
         return Root;
     }
-
-    const string blazorScript = @"/_framework/blazor\.webassembly(\.[a-z0-9]+)?\.js$";
-    const string dotnetScript = @"/_framework/dotnet\.[a-z0-9]+\.js$";
-    const string libraryModule = @"/_content/BlazorBoot/BlazorBoot\.[a-z0-9]+\.lib\.module\.js$";
 
     // Every .wasm file's first three downloads fail as a network error. The runtime's own retries (two,
     // within about 100ms) would be spent by then, so the app starts only because each file was tried a

@@ -433,7 +433,9 @@
     // Preloaded as the app starts, it is in by then. Its URL is fingerprinted, so it is read off the import map
     // the SDK writes into the page (OverrideHtmlAssetPlaceholders), with the hash the map lists for it. With no
     // import map naming the module, nothing is preloaded, and the runtime fetches it as before. Either way it
-    // is fetched once: a preload that fails leaves the runtime's import failing, as its own fetch would.
+    // is fetched once: a preload that fails leaves the runtime's import failing, as its own fetch would. A page
+    // with the SDK's preload link in it, or a Link header, has asked for the module already (BlazorBoot.targets
+    // marks it), and then this asks for nothing more.
     function preloadLibraryModule() {
         const resolve = specifier => {
             try {

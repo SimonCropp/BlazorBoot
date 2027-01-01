@@ -139,4 +139,126 @@
     </ItemGroup>
   </Target>
 
+  <!--
+    The SDK marks dotnet.js to be preloaded, in the properties of its endpoint, and no other file. These
+    targets mark the other scripts every start imports in the same way: BlazorBoot.lib.module.js, which the
+    runtime waits for before it downloads anything, and dotnet.runtime.js and dotnet.native.js. They go in the
+    group the SDK put dotnet.js in (webassembly), so what reads that reads these too: the SDK, filling in a
+    page's <link rel="preload" id="webassembly" /> (OverrideHtmlAssetPlaceholders), and a host, writing a Link
+    header from its endpoints manifest, for a page the SDK does not fill in.
+
+    Only the endpoint the boot config names is marked, as that is the one the browser imports: a file has one
+    with its fingerprint in its route and one without. It is picked with the task the SDK picks it with.
+
+    The targets hooked, the tasks and the items are the SDK's own, in .NET 10 and 11, not a documented API.
+    BlazorBootPreload=false marks nothing. Nor does WasmPreloadAssets=false, which is how the SDK is told not
+    to mark dotnet.js.
+  -->
+  <PropertyGroup>
+    <_BlazorBootRuntimeScript>(^|/)dotnet\.(runtime|native)(#\[[^/]*)?\.js$</_BlazorBootRuntimeScript>
+  </PropertyGroup>
+
+  <!-- What the SDK gives dotnet.js, but after it, and with no priority: the browser's own for a script it
+       preloads is high already. -->
+  <ItemGroup>
+    <_BlazorBootPreloadOperation Include="Append" UpdateTarget="Property" Name="PreloadRel" Value="preload" />
+    <_BlazorBootPreloadOperation Include="Append" UpdateTarget="Property" Name="PreloadAs" Value="script" />
+    <_BlazorBootPreloadOperation Include="Append" UpdateTarget="Property" Name="PreloadCrossorigin" Value="anonymous" />
+    <_BlazorBootPreloadOperation Include="Append" UpdateTarget="Property" Name="PreloadOrder" Value="2" />
+    <_BlazorBootPreloadOperation Include="Append" UpdateTarget="Property" Name="PreloadGroup" Value="webassembly" />
+    <_BlazorBootPreloadUnmarked Include="Property" Name="PreloadRel" Mode="Exclude" />
+  </ItemGroup>
+
+  <!-- The module, where it comes from the package. In the app, and in an ASP.NET Core project that hosts the
+       app too: that takes a package's files from the package, not from the app's build, so what the app's
+       build marked would not reach it. -->
+  <Target Name="_BlazorBootMarkPackagedModule"
+          AfterTargets="UpdateExistingPackageStaticWebAssets"
+          Condition="'$(BlazorBootPreload)' != 'false' And '$(WasmPreloadAssets)' != 'false'">
+    <ItemGroup>
+      <_BlazorBootPreloadModule Include="@(StaticWebAsset)"
+                                Condition="'%(SourceType)' == 'Package' And '%(SourceId)' == 'BlazorBoot' And '%(AssetTraitValue)' == 'JSLibraryModule' And '%(AssetRole)' == 'Primary'" />
+    </ItemGroup>
+    <ResolveFingerprintedStaticWebAssetEndpointsForAssets CandidateEndpoints="@(StaticWebAssetEndpoint)"
+                                                          CandidateAssets="@(_BlazorBootPreloadModule)"
+                                                          IsStandalone="$(StaticWebAssetStandaloneHosting)"
+                                                          Condition="'@(_BlazorBootPreloadModule)' != ''">
+      <Output TaskParameter="ResolvedEndpoints" ItemName="_BlazorBootModuleEndpoint" />
+    </ResolveFingerprintedStaticWebAssetEndpointsForAssets>
+    <UpdateStaticWebAssetEndpoints EndpointsToUpdate="@(_BlazorBootModuleEndpoint)"
+                                   AllEndpoints="@(_BlazorBootModuleEndpoint)"
+                                   Operations="@(_BlazorBootPreloadOperation)"
+                                   Condition="'@(_BlazorBootModuleEndpoint)' != ''">
+      <Output TaskParameter="UpdatedEndpoints" ItemName="_BlazorBootModuleEndpointMarked" />
+    </UpdateStaticWebAssetEndpoints>
+    <ItemGroup>
+      <StaticWebAssetEndpoint Remove="@(_BlazorBootModuleEndpoint)" MatchOnMetadata="Identity;AssetFile" />
+      <StaticWebAssetEndpoint Include="@(_BlazorBootModuleEndpointMarked)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The runtime's scripts, and the module where it comes from a project, in the app's build. Run after the
+       target that marks dotnet.js, and so before the files are compressed: the endpoint of each compressed
+       form takes the properties of the one it was made from. -->
+  <Target Name="_BlazorBootMarkBuildPreloads"
+          AfterTargets="_AddWasmPreloadBuildProperties"
+          Condition="'$(BlazorBootPreload)' != 'false' And '$(WasmPreloadAssets)' != 'false' And '$(WasmBuildingForNestedPublish)' != 'true'">
+    <ItemGroup>
+      <_BlazorBootBuildScript Include="@(StaticWebAsset)"
+                              Condition="'%(AssetKind)' != 'Publish' And '%(AssetRole)' == 'Primary' And '%(AssetTraitName)' == 'WasmResource' And $([System.Text.RegularExpressions.Regex]::IsMatch('%(RelativePath)', '$(_BlazorBootRuntimeScript)'))" />
+      <_BlazorBootBuildScript Include="@(StaticWebAsset)"
+                              Condition="'%(AssetKind)' != 'Publish' And '%(AssetRole)' == 'Primary' And '%(SourceType)' != 'Package' And '%(SourceId)' == 'BlazorBoot' And '%(AssetTraitValue)' == 'JSLibraryModule'" />
+    </ItemGroup>
+    <ResolveFingerprintedStaticWebAssetEndpointsForAssets CandidateEndpoints="@(StaticWebAssetEndpoint)"
+                                                          CandidateAssets="@(_BlazorBootBuildScript)"
+                                                          IsStandalone="$(StaticWebAssetStandaloneHosting)"
+                                                          Condition="'@(_BlazorBootBuildScript)' != ''">
+      <Output TaskParameter="ResolvedEndpoints" ItemName="_BlazorBootBuildEndpoint" />
+    </ResolveFingerprintedStaticWebAssetEndpointsForAssets>
+    <UpdateStaticWebAssetEndpoints EndpointsToUpdate="@(_BlazorBootBuildEndpoint)"
+                                   AllEndpoints="@(_BlazorBootBuildEndpoint)"
+                                   Operations="@(_BlazorBootPreloadOperation)"
+                                   Condition="'@(_BlazorBootBuildEndpoint)' != ''">
+      <Output TaskParameter="UpdatedEndpoints" ItemName="_BlazorBootBuildEndpointMarked" />
+    </UpdateStaticWebAssetEndpoints>
+    <ItemGroup>
+      <StaticWebAssetEndpoint Remove="@(_BlazorBootBuildEndpoint)" MatchOnMetadata="Identity;AssetFile" />
+      <StaticWebAssetEndpoint Include="@(_BlazorBootBuildEndpointMarked)" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The same in a publish, which makes some of the files again and takes the others, with their endpoints,
+       from the build. So those the build marked are left as they are. -->
+  <Target Name="_BlazorBootMarkPublishPreloads"
+          AfterTargets="_AddWasmPreloadPublishProperties"
+          Condition="'$(BlazorBootPreload)' != 'false' And '$(WasmPreloadAssets)' != 'false' And '$(WasmBuildingForNestedPublish)' != 'true'">
+    <ItemGroup>
+      <_BlazorBootPublishScript Include="@(StaticWebAsset)"
+                                Condition="'%(AssetKind)' != 'Build' And '%(AssetRole)' == 'Primary' And '%(AssetTraitName)' == 'WasmResource' And $([System.Text.RegularExpressions.Regex]::IsMatch('%(RelativePath)', '$(_BlazorBootRuntimeScript)'))" />
+      <_BlazorBootPublishScript Include="@(StaticWebAsset)"
+                                Condition="'%(AssetKind)' != 'Build' And '%(AssetRole)' == 'Primary' And '%(SourceType)' != 'Package' And '%(SourceId)' == 'BlazorBoot' And '%(AssetTraitValue)' == 'JSLibraryModule'" />
+    </ItemGroup>
+    <ResolveFingerprintedStaticWebAssetEndpointsForAssets CandidateEndpoints="@(StaticWebAssetEndpoint)"
+                                                          CandidateAssets="@(_BlazorBootPublishScript)"
+                                                          IsStandalone="$(StaticWebAssetStandaloneHosting)"
+                                                          Condition="'@(_BlazorBootPublishScript)' != ''">
+      <Output TaskParameter="ResolvedEndpoints" ItemName="_BlazorBootPublishEndpointNamed" />
+    </ResolveFingerprintedStaticWebAssetEndpointsForAssets>
+    <FilterStaticWebAssetEndpoints Endpoints="@(_BlazorBootPublishEndpointNamed)"
+                                   Filters="@(_BlazorBootPreloadUnmarked)"
+                                   Condition="'@(_BlazorBootPublishEndpointNamed)' != ''">
+      <Output TaskParameter="FilteredEndpoints" ItemName="_BlazorBootPublishEndpoint" />
+    </FilterStaticWebAssetEndpoints>
+    <UpdateStaticWebAssetEndpoints EndpointsToUpdate="@(_BlazorBootPublishEndpoint)"
+                                   AllEndpoints="@(_BlazorBootPublishEndpoint)"
+                                   Operations="@(_BlazorBootPreloadOperation)"
+                                   Condition="'@(_BlazorBootPublishEndpoint)' != ''">
+      <Output TaskParameter="UpdatedEndpoints" ItemName="_BlazorBootPublishEndpointMarked" />
+    </UpdateStaticWebAssetEndpoints>
+    <ItemGroup>
+      <StaticWebAssetEndpoint Remove="@(_BlazorBootPublishEndpoint)" MatchOnMetadata="Identity;AssetFile" />
+      <StaticWebAssetEndpoint Include="@(_BlazorBootPublishEndpointMarked)" />
+    </ItemGroup>
+  </Target>
+
 </Project>
